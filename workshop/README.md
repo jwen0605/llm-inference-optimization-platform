@@ -1,35 +1,39 @@
-# AI Infrastructure Workshop
+# The employee handbook case
 
-Can a policy assistant answer more employees without making them wait too long? By the end, you will have evidence for a capacity recommendation.
+**Should a company with 10,000 employees add GPUs when its AI assistant slows down?**
 
-- **Laptop only** — 01 → 04 → 06 → 07 → 10. Use the synthetic server, recorded data, routing simulator and offline configuration checks.
-- **One GPU** — 02 → 03 → 05 → 08 → 10. Keep the same server shell and key. Stop your disposable stack when done.
-- **Platform engineering** — 06 → 07 → 09. Study routing, shared storage and deployment separately.
+Three employees ask different questions about the same 100-page handbook. In the baseline, three cold workers each process the full document. In the proposed design, workers can reuse matching calculations if that is faster than waiting or computing again.
 
-Run commands from the project root in Bash. Use new output names for repeats. Never commit credentials. The laptop path creates no cloud resources. GPU hosts may incur charges even after containers stop. Hardware instructions require your own environment.
+[Before and after](../README.md) · [中文完整案例](start-zh.md) · [Start with the first request](01.md)
 
-| Lab | What you will do | Environment |
+## What you will learn
+
+| Lab | Topic | Decision |
 |---|---|---|
-| 01 | [Follow one AI request](01.md) | Laptop |
-| 02 | [Serve a model with vLLM](02.md) | 1 GPU |
-| 03 | [Find the concurrency limit](03.md) | 1 GPU |
-| 04 | [Understand the KV cache](04.md) | Laptop |
-| 05 | [Test automatic prefix caching](05.md) | 1 GPU |
-| 06 | [Route to the right GPU](06.md) | Laptop |
-| 07 | [Plan a shared KV cache](07.md) | Offline |
-| 08 | [Diagnose slow responses](08.md) | Live endpoint |
-| 09 | [Inspect Kubernetes deployment](09.md) | Laptop + kubectl |
-| 10 | [Decide whether to scale](10.md) | Laptop |
+| 01 | [LLM Inference · Where does the time go?](01.md) | What should you investigate first? |
+| 02 | [vLLM · Keep the model ready](02.md) | Should a fresh process load the model again? |
+| 03 | [Performance Benchmark · How much traffic can one GPU handle?](03.md) | How many requests arrive together? |
+| 04 | [KV Cache · Reuse work within one answer](04.md) | Must it compute all earlier keys and values again? |
+| 05 | [Prefix Caching · Reuse the handbook](05.md) | Which parts of the handbook can different requests reuse? |
+| 06 | [KV-aware Routing · Wait or recompute?](06.md) | Is waiting 500 ms worth a cache hit? |
+| 07 | [Distributed KV Cache · When should workers share?](07.md) | When is a network read faster than recomputing? |
+| 08 | [Observability · Is the GPU overloaded?](08.md) | Should the on-call engineer scale immediately? |
+| 09 | [Kubernetes · What changes with a second replica?](09.md) | Will changing replicas from one to two double useful capacity? |
+| 10 | [Cost Optimization · Buy GPUs or optimize first?](10.md) | What evidence should you bring? |
 
-## Your final recommendation
+## Your recommendation
 
-Copy this table into your lab notes. Keep synthetic, recorded and live results separate.
+1. Agree on a target, such as 95% of requests receiving text within one second.
+2. Compare requests meeting that target per second against peak demand.
+3. Test repeated versus unique prefixes. Compare local reads, remote reads and recomputation.
+4. Recommend more GPUs only if the measured bottleneck and remaining demand justify the expense.
 
-| Evidence type | Configuration | Successful requests | P95 TTFT | Output tok/s | Meets target? |
-|---|---|---:|---:|---:|---|
-| Recorded T4 | 8 clients | 64/64 | 1,121 ms | 233.84 | No, target 1,000 ms |
-| Your run | | | | | |
+## Optional practice
 
-Which setting meets the latency target at the lowest estimated cost? What would you test before adding hardware?
+Read every chapter without running code. Open the exercise at the bottom of a chapter only when you want to reproduce a concept.
 
-[Return to project](../README.md)
+- Laptop with Python 3.10+ — 01, 04, 06, 07 and 10. Includes simulation, offline checks and calculations.
+- One GPU — 02, 03, 05 and 08. Use a dedicated server and keep the same shell.
+- Local kubectl — 09. Inspect deployment files without creating a cluster.
+
+Use fresh output names. Stop lab services when finished and review cloud billing separately.
