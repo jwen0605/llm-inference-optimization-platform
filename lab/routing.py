@@ -60,13 +60,21 @@ def main():
     scenarios = {"reused": [(100*i, rng.randrange(7)) for i in range(200)],
                  "unique": [(100*i, i) for i in range(200)],
                  "burst": [(0, 0)] + [(150+28*i, 0) for i in range(199)]}
-    print("SIMULATION | 2 serial workers | 200 arrivals each | fictional ms")
-    print("trace    policy         hits   P95 wait    P95 TTFT   worker 0 requests")
+    print("SIMULATION | 2 workers | invented times in ms")
+    print("P95 TTFT = time until 95% of requests receive their first token.")
+    names = {"reused": "Seven repeating policies", "unique": "A new policy every time",
+             "burst": "Many requests for one policy"}
+    policies = {"round-robin": "Take turns", "affinity": "Prefer cache hits",
+                "cost": "Weigh queue + cache"}
     for name, trace in scenarios.items():
-        for policy in ("round-robin", "affinity", "cost"):
+        print(f"\n{name} | {names[name]} | {len(trace)} requests")
+        print("Strategy               Hits   Worker 0 / 1   P95 queue   P95 TTFT")
+        for policy, label in policies.items():
             r = replay(trace, policy, a.capacity)
-            print(f"{name:8} {policy:13} {r['hits']:5} {r['p95_wait']:10} "
-                  f"{r['p95_ttft']:11} {r['to_worker_0']:10}")
+            left = r["to_worker_0"]
+            split = f"{left} / {len(trace) - left}"
+            print(f"{label:22} {r['hits']:4} {split:14} {r['p95_wait']:10} {r['p95_ttft']:10}")
+    print("\nCompare the burst rows. Does the highest hit count give the shortest wait?")
 
 
 if __name__ == "__main__":

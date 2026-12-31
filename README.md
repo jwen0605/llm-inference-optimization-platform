@@ -1,12 +1,57 @@
 # LLM Inference Optimization Platform
 
-**How can an AI assistant start answering sooner when many users ask about the same document?**
+**Can one GPU serve more people without making them wait too long?**
 
-Imagine two employees asking different questions about the same long shipping policy. If both prompts begin with the same policy text, a GPU may be able to reuse work from the first request. But if that GPU is busy, a second GPU could answer sooner even if it has to process the policy again.
+Three employees ask an AI assistant about vacation, sick leave and parental leave. Each question starts with the same employee handbook. Processing those pages repeatedly takes time. Reusing the calculations can help, but sending everyone to the same busy GPU can create a queue.
 
-This project lets you explore that trade-off on a laptop and measure response times on a real model server.
+This lab helps you decide **when to reuse work, when to send a request elsewhere, and when to add GPUs**.
 
-[中文入门](docs/quickstart-zh.md) · [Experiment guide](docs/experiments.md) · [Deployment guide](docs/deployment.md)
+[中文入门](docs/quickstart-zh.md) · [T4 results](docs/t4.md) · [Cloud options](#distributed-kv-cache-options) · [Deployment](docs/deployment.md)
+
+## What you will learn
+
+| Question | What to look for |
+|---|---|
+| Why does a long prompt take time? | **Prefill** processes the input. **Decode** generates the answer one token at a time. |
+| What can be reused? | A **KV cache** saves intermediate calculations. **Prefix caching** lets different requests reuse matching opening tokens. |
+| Which GPU should answer? | **Cache-aware routing** weighs time saved by reuse against time spent waiting in line. |
+| When should you add capacity? | Measure how many requests meet the response-time target per second (**goodput**) and compare the cost of meeting that target. |
+
+## What one Tesla T4 showed
+
+Two separate experiments on Tencent Cloud with Qwen2.5-3B illustrate different decisions.
+
+**1. Reuse work during generation.** With 1,024 input tokens and 100 output tokens, enabling the KV cache cut median generation time from **33.31 s to 3.85 s**. This measured reuse within a single answer. Cross-request reuse needs its own test.
+
+**2. Balance throughput and waiting time.** With vLLM, increasing concurrency from 1 to 8 produced about **6× more output tokens per second** across all users. The wait for the first token also grew.
+
+| Concurrent requests | Combined output | P95 time to first token |
+|---:|---:|---:|
+| 1 | 38.68 tokens/s | 181 ms |
+| 8 | 233.84 tokens/s | 1,121 ms |
+
+If the goal is for 95% of requests to start answering within one second, the 8-request run missed it. **Test 2 and 4 concurrent requests next** before deciding whether to buy another GPU. These are small samples. [See the original lab measurements and limits](docs/t4.md).
+
+## Try the routing decision without a GPU
+
+Which GPU wins if a busy one has the handbook cached and an idle one must read it again?
+
+| Simulated choice | Queue | Processing | First token |
+|---|---:|---:|---:|
+| Busy GPU with cached context | 90 ms | 5 ms | 95 ms |
+| Idle GPU with no cached context | 0 ms | 65 ms | **65 ms** |
+
+Here the idle GPU answers 30 ms sooner. The numbers are illustrative. The simulator below explores the same decision over 200 requests.
+
+From the project folder, choose any command with Python 3.10+. No cloud account or additional packages are required.
+
+| I want to… | Command | What to check |
+|---|---|---|
+| Compare routing strategies | `python3 -m lab.routing` | In **burst**, compare the worker split and first-token wait. |
+| See a sample report | `python3 -m lab.demo` | Open the printed HTML path. It uses simulated replies at 1, 4 and 8 concurrent clients. |
+| Check the code | `python3 -m unittest discover -v` | The last line says **OK** when all tests pass. |
+
+[Experiment guide](docs/experiments.md) · [Benchmark a real vLLM server](docs/deployment.md)
 
 ## How a request travels through the system
 
@@ -18,6 +63,8 @@ This project lets you explore that trade-off on a laptop and measure response ti
 4. **Reuse work across hosts.** LMCache can keep those calculations in host memory. An optional shared cache in Amazon ElastiCache for Valkey lets other hosts retrieve them when that saves time.
 
 This diagram shows a proposed AWS design. The repository provides separate experiments for its components. It does not deploy the entire diagram in one step.
+
+**Where should cached data live?** Start with fast, limited GPU memory. Host RAM and local SSD can hold more data but take time to read. For multiple hosts, measure whether fetching shared data over the network is faster and cheaper than processing the prompt again.
 
 ## Distributed KV cache options
 
@@ -33,39 +80,4 @@ The diagram uses AWS as an example. Choose one path based on who should operate 
 
 Only AWS has an optional cloud adapter example in this repository. The other rows are design alternatives. FlexKV and FlashKV change the integration above the storage layer too. A generic Redis or Valkey endpoint alone cannot enable cross-worker KV reuse.
 
-## Try one experiment
-
-With Python 3.10 or newer, open a terminal in the project folder and run this command. No GPU, cloud account or packages are needed.
-
-```bash
-python3 -m lab.routing
-```
-
-Look at the three **burst** rows. They replay the same 200 requests across two simulated workers.
-
-| Strategy | How requests split | What happened |
-|---|---:|---|
-| Round robin | 100 / 100 | The workers took turns. |
-| Prefer a cache hit | 200 / 0 | One worker handled everything while the other sat idle. |
-| Consider wait time and cache hits | 102 / 98 | The second worker took traffic as the queue grew. |
-
-The last strategy gave up one cache hit and shortened the queue. These numbers come from a teaching simulation with fictional timings. [See the assumptions](docs/experiments.md).
-
-## Two optional commands
-
-| Command | When to use it | What you get |
-|---|---|---|
-| `python3 -m lab.demo` | You want to see a benchmark report without a GPU. | A temporary local server sends simulated replies. Open the printed HTML file to compare 1, 4 and 8 concurrent clients. |
-| `python3 -m unittest discover -v` | You changed the code and want to check it. | Python finds and runs the automated tests. Each test prints its status. A successful run ends with **OK**. |
-
-When reading the report, check **Success** first. **TTFT** measures the wait for the first piece of text. **P95 TTFT** tells you how quickly 95% of successful requests started receiving text.
-
-## Run on real hardware
-
-| What you have | Where to start |
-|---|---|
-| One GPU or a running vLLM server | [Compare prefix caching on and off](docs/experiments.md) |
-| Two GPUs | [Try NVIDIA Dynamo routing](docs/deployment.md) |
-| A workload with long, repeated prompts | [Evaluate LMCache and optional ElastiCache](docs/cache.md) |
-
-The local demo and tests use synthetic data. GPU, Kubernetes and AWS deployment examples still need validation on their target infrastructure. [Verification record](docs/validation.md) · [MIT license](LICENSE)
+[Distributed cache guide](docs/cache.md) · [Validation record](docs/validation.md) · [MIT license](LICENSE)
