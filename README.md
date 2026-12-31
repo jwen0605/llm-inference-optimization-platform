@@ -1,77 +1,71 @@
 # LLM Inference Optimization Platform
 
-**v0.1 · A reproducible lab for cache-aware inference**
+**How can an AI assistant start answering sooner when many users ask about the same document?**
 
-When a GPU already has the right prompt in its KV cache, how long should a new request wait for that GPU? This project explores that decision with a two-worker simulator, a streaming HTTP benchmark and deployment examples for running the experiments on real hardware.
+Imagine two employees asking different questions about the same long shipping policy. If both prompts begin with the same policy text, a GPU may be able to reuse work from the first request. But if that GPU is busy, a second GPU could answer sooner even if it has to process the policy again.
 
-[Experiments](docs/experiments.md) · [GPU deployment](docs/deployment.md) · [Distributed cache](docs/cache.md) · [Validation and sources](docs/validation.md) · [中文入门](docs/quickstart-zh.md)
+This project lets you explore that trade-off on a laptop and measure response times on a real model server.
 
-## Try it in under a minute
+[中文入门](docs/quickstart-zh.md) · [Experiment guide](docs/experiments.md) · [Deployment guide](docs/deployment.md)
 
-From the repository root, use Python 3.10+ on macOS or Linux. The three commands use the standard library, local files and a temporary loopback server. No credentials, GPU or model downloads are needed.
+## How a request travels through the system
+
+![AWS reference design with Dynamo routing to GPU replicas and an optional shared cache](docs/architecture.png)
+
+1. **Receive the question.** An AI agent sends a request through the gateway to NVIDIA Dynamo on Amazon EKS.
+2. **Choose a GPU.** Dynamo considers which worker has already processed the prompt’s opening text and how busy each worker is.
+3. **Generate the answer.** vLLM runs the model. Its KV cache stores intermediate calculations for previously processed tokens. Each user still gets a newly generated answer.
+4. **Reuse work across hosts.** LMCache can keep those calculations in host memory. An optional shared cache in Amazon ElastiCache for Valkey lets other hosts retrieve them when that saves time.
+
+This diagram shows a proposed AWS design. The repository provides separate experiments for its components. It does not deploy the entire diagram in one step.
+
+## Distributed KV cache options
+
+The diagram uses AWS as an example. Choose one path based on who should operate the cache and where your GPUs run.
+
+| Environment | Example stack | Who operates the cache? |
+|---|---|---|
+| AWS | vLLM + LMCache + [ElastiCache for Valkey](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/distributed-kv-caching.html) | AWS manages the specialized cache cluster. You run LMCache. |
+| Tencent Cloud | vLLM + [FlexKV](https://github.com/taco-project/FlexKV) on GPU hosts | You run Tencent's open-source cache manager and configure shared storage or peer transfer. |
+| Google Cloud | LMCache + [Bigtable](https://docs.lmcache.ai/mp/l2_storage/bigtable.html) or [Managed Lustre](https://cloud.google.com/blog/products/storage-data-transfer/choosing-google-cloud-managed-lustre-for-your-external-kv-cache) | Google manages storage. You configure KV reuse. |
+| Alibaba Cloud | [PAI FlashKV](https://www.alibabacloud.com/help/en/pai/inferx-kv-cache) | PAI provides a dedicated service for supported deployments. |
+| Azure, other clouds or on-premises | LMCache + [Mooncake Store](https://docs.lmcache.ai/kv_cache/mooncake.html) | You deploy and operate the distributed cache. |
+
+Only AWS has an optional cloud adapter example in this repository. The other rows are design alternatives. FlexKV and FlashKV change the integration above the storage layer too. A generic Redis or Valkey endpoint alone cannot enable cross-worker KV reuse.
+
+## Try one experiment
+
+With Python 3.10 or newer, open a terminal in the project folder and run this command. No GPU, cloud account or packages are needed.
 
 ```bash
 python3 -m lab.routing
-python3 -m lab.demo
-python3 -m unittest discover -v
 ```
 
-The demo prints the path to an offline HTML report. Open it in a browser. Its three client loads exercise the same stream parser used for vLLM. All responses and token counts in this demo are synthetic.
+Look at the three **burst** rows. They replay the same 200 requests across two simulated workers.
 
-### What a high cache hit rate can hide
+| Strategy | How requests split | What happened |
+|---|---:|---|
+| Round robin | 100 / 100 | The workers took turns. |
+| Prefer a cache hit | 200 / 0 | One worker handled everything while the other sat idle. |
+| Consider wait time and cache hits | 102 / 98 | The second worker took traffic as the queue grew. |
 
-This is a **simulation**, reproduced with `python3 -m lab.routing --seed 42`. In a burst of 200 requests sharing one prefix, strict affinity sends every request to the first warm worker.
+The last strategy gave up one cache hit and shortened the queue. These numbers come from a teaching simulation with fictional timings. [See the assumptions](docs/experiments.md).
 
-| Routing policy | Hits / 200 | Requests per worker | P95 queue, simulated ms | P95 TTFT, simulated ms |
-|---|---:|---:|---:|---:|
-| Round robin | 197 | 100 / 100 | 0 | 26 |
-| Prefer any cache hit | 199 | 200 / 0 | 3,196 | 3,201 |
-| Minimize queue + prefill | 198 | 102 / 98 | 7 | 22 |
+## Two optional commands
 
-One additional cache miss allows the second worker to take load. The cost model is intentionally simple. These values describe the simulator only. They do not measure NVIDIA Dynamo, cloud savings or GPU throughput.
-
-## Architecture
-
-Each branch is a **separate experiment**. Run one serving path at a time on port 8000.
-
-```mermaid
-flowchart TD
-    B["Python streaming client"] --> A["Single GPU · vLLM"]
-    B --> D["Dynamo Frontend · KV Router"]
-    B --> C["vLLM · LMCache MP connector"]
-    D --> W1["Worker 0 · GPU KV"]
-    D --> W2["Worker 1 · GPU KV"]
-    W1 -. "cache events" .-> D
-    W2 -. "cache events" .-> D
-    C --> H["LMCache · host RAM"]
-    H -. "optional L2" .-> E["ElastiCache for Valkey"]
-    P["Prometheus"] -->|scrape| A
-    G["Grafana"] --> P
-```
-
-| Question | Implementation | Status |
+| Command | When to use it | What you get |
 |---|---|---|
-| What happens under hot or unique prefixes? | [Routing replay](lab/routing.py) with bounded LRU caches | Local tests passed |
-| How do I measure time to first token and goodput? | [Streaming client](lab/bench.py), [HTML comparison](lab/compare.py) | Tested with synthetic SSE |
-| Does automatic prefix caching help on one T4? | [Compose](compose.yaml) and [concurrency sweep](lab/sweep.sh) | GPU measurement required |
-| Can a frontend choose a warm replica? | [Two-GPU NVIDIA Dynamo example](deploy/dynamo/compose.yaml) | Upstream launch integration, unrun |
-| Can evicted KV blocks be reused? | [LMCache MP](deploy/lmcache/server.py) with optional Valkey L2 | Configuration tested offline |
-| How do I operate it? | [Prometheus and Grafana](deploy/monitoring), [Kubernetes](deploy/k8s), [Terraform](deploy/terraform) | Deployment scaffolds |
+| `python3 -m lab.demo` | You want to see a benchmark report without a GPU. | A temporary local server sends simulated replies. Open the printed HTML file to compare 1, 4 and 8 concurrent clients. |
+| `python3 -m unittest discover -v` | You changed the code and want to check it. | Python finds and runs the automated tests. Each test prints its status. A successful run ends with **OK**. |
 
-## Benchmark a running server
+When reading the report, check **Success** first. **TTFT** measures the wait for the first piece of text. **P95 TTFT** tells you how quickly 95% of successful requests started receiving text.
 
-For an existing local vLLM server, export the API key in the client shell. Use a private SSH tunnel for a remote server. Start small.
+## Run on real hardware
 
-```bash
-python3 -m lab.bench --model qwen-3b --requests 8 --concurrency 1 \
-  --warmup 1 --label smoke --out results/smoke.json
-python3 -m lab.compare results/smoke.json --out results/smoke.html
-```
+| What you have | Where to start |
+|---|---|
+| One GPU or a running vLLM server | [Compare prefix caching on and off](docs/experiments.md) |
+| Two GPUs | [Try NVIDIA Dynamo routing](docs/deployment.md) |
+| A workload with long, repeated prompts | [Evaluate LMCache and optional ElastiCache](docs/cache.md) |
 
-Run `python3 -m lab.bench --help` for workload controls. Use `--key-env OPENAI_API_KEY` only if that variable holds the intended local credential. The client records aggregate statistics and per-request timing without prompt text, model responses, endpoint addresses or credentials.
-
-## Scope
-
-This release contains a working local lab and infrastructure examples. No GPU performance claim, production SLA or savings estimate is bundled. The GPU environments are deliberately independent. A fresh checkout makes no calls to AWS. The Terraform module defaults to zero managed resources.
-
-The [MIT license](LICENSE) covers original repository code. Model weights, vendor images and upstream code retain their own licenses. Review [publication checks](docs/validation.md) before pushing.
+The local demo and tests use synthetic data. GPU, Kubernetes and AWS deployment examples still need validation on their target infrastructure. [Verification record](docs/validation.md) · [MIT license](LICENSE)
