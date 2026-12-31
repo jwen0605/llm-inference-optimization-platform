@@ -8,6 +8,23 @@ This lab helps you decide **when to reuse work, when to send a request elsewhere
 
 [中文入门](docs/quickstart-zh.md) · [T4 results](docs/t4.md) · [Cloud options](#distributed-kv-cache-options) · [Deployment](docs/deployment.md)
 
+## Hands-on workshop
+
+**[Start with Lab 01](workshop/01.md)** or [choose a learning path](workshop/README.md). No GPU? Try 01, 04, 06, 07 and 10 with Python 3.10+.
+
+| Lab | What you will do | Environment |
+|---|---|---|
+| 01 | [Follow one AI request](workshop/01.md) | Laptop |
+| 02 | [Serve a model with vLLM](workshop/02.md) | 1 GPU |
+| 03 | [Find the concurrency limit](workshop/03.md) | 1 GPU |
+| 04 | [Understand the KV cache](workshop/04.md) | Laptop |
+| 05 | [Test automatic prefix caching](workshop/05.md) | 1 GPU |
+| 06 | [Route to the right GPU](workshop/06.md) | Laptop |
+| 07 | [Plan a shared KV cache](workshop/07.md) | Offline |
+| 08 | [Diagnose slow responses](workshop/08.md) | Live endpoint |
+| 09 | [Inspect Kubernetes deployment](workshop/09.md) | Laptop + kubectl |
+| 10 | [Decide whether to scale](workshop/10.md) | Laptop |
+
 ## What you will learn
 
 | Question | What to look for |
