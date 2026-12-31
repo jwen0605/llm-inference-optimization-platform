@@ -1,0 +1,31 @@
+name: inference-router
+services:
+  router:
+    image: nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.8.0
+    init: true
+    shm_size: 8gb
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8082:8082"
+    environment:
+      PYTHONHASHSEED: "0"
+      DYN_HTTP_PORT: "8000"
+      DYN_SYSTEM_PORT1: "8081"
+      DYN_SYSTEM_PORT2: "8082"
+      HF_HOME: /tmp/hf
+    volumes:
+      - type: bind
+        source: ${DYNAMO_SRC:?Set DYNAMO_SRC to an absolute Dynamo v1.8.0 checkout}
+        target: /upstream
+        read_only: true
+    working_dir: /upstream/examples/backends/vllm
+    entrypoint: ["bash", "launch/agg_router.sh"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0", "1"]
+              capabilities: [gpu]
+    stop_grace_period: 60s
