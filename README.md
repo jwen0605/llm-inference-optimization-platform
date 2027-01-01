@@ -8,8 +8,6 @@ This project tests three ways to reduce repeated work in long-context inference.
 
 **Run this lab on cloud GPU instances.** Use your laptop for file transfer and SSH. In this guide, *local cache* means memory on a cloud GPU worker.
 
-**Cloud choices.** The measured single-GPU run used Tencent Cloud CVM. The routing lab runs on a compatible two-GPU VM. Shared storage can run on either provider. The managed example requires AWS. Use identical hosts within each comparison.
-
 ## Business problem
 
 Adding replicas can shorten queues while spreading related requests across separate GPU caches. Before buying more GPUs, measure how much time the fleet spends processing documents it has already seen. If generating new tokens dominates latency, sharing input prefixes may do little.
@@ -34,13 +32,13 @@ The model still generates each answer. Similar meaning alone does not guarantee 
 
 ### After · Production reference architecture (illustrative)
 
-![Enterprise requests pass through a gateway to NVIDIA Dynamo on Amazon EKS. GPU replicas run vLLM with local KV cache and LMCache in host RAM. A shared ElastiCache tier connects the hosts.](docs/architecture.png)
+![Enterprise requests pass through a gateway to NVIDIA Dynamo on Kubernetes. GPU replicas run vLLM with local KV cache and LMCache in host RAM. A shared storage tier connects the hosts.](docs/architecture.png)
 
 ## How it works
 
 **Blue lines show routing.** NVIDIA Dynamo can favor a worker that already has a matching prefix, subject to queue pressure. **Green lines show data movement.** A different worker can load stored attention tensors and generate a fresh answer.
 
-The diagram uses Amazon EKS and ElastiCache as one deployment example. The controlled experiment calls two workers directly so routing cannot hide a remote miss. The [Dynamo routing experiment](docs/deployment.md) runs separately. This project does not provision EKS, a gateway or storage.
+The diagram combines routing and storage in a reference Kubernetes deployment. The labs run on cloud instances without a Kubernetes cluster. The controlled experiment calls two workers directly so routing cannot hide a remote miss. The [Dynamo routing experiment](docs/deployment.md) runs separately. This project does not provision Kubernetes, a gateway or storage.
 
 ## Benchmark results
 
@@ -131,13 +129,13 @@ At $2,000 per GPU per month, removing 16 GPUs saves $32,000. Subtract $15,000 fo
 
 ### 1 · Choose the cloud setup
 
-Use Tencent Cloud CVM with Ubuntu as the example for experiments 1 and 2, or equivalent GPU instances on another provider. Provision only the resources for the experiment you want.
+Choose a cloud provider with compatible NVIDIA GPUs and Ubuntu images. Provision only the resources for the experiment you want.
 
 | Experiment | Cloud resources |
 |---|---|
-| 1 · Generation | One GPU instance with one NVIDIA GPU. The historical run used a Tesla T4. |
+| 1 · Generation | One GPU instance with one NVIDIA GPU. |
 | 2 · Dynamo routing | One instance with two supported GPUs. One GPU is sufficient for a smoke test. Check [runtime compatibility](docs/deployment.md#before-launch) before renting. |
-| 3 · Cross-host reuse | Two matching GPU instances in one private network, one GPU each. For the full A/B/C comparison, run all three on the same EC2 pair near the ElastiCache cluster. On CVM, compare A and B with private shared storage. |
+| 3 · Cross-host reuse | Two matching GPU instances in one private network, one GPU each. Use the same pair for every run. Place shared storage nearby. Check [managed backend requirements](docs/cache.md#optional-shared-l2-on-aws) before choosing a region for C. |
 
 Use an Ubuntu image with a compatible NVIDIA driver. Allow SSH only from your trusted source or bastion. Keep inference, metrics and storage ports private. No cloud resources are created by the scripts.
 
@@ -168,13 +166,7 @@ Alternatively, transfer the release ZIP and extract it into a fresh directory. R
 
 ### 1 · Single GPU
 
-```mermaid
-flowchart TD
-  P["Fixed prompt on one cloud VM"] --> A["Transformers · cache off"]
-  P --> B["Transformers · cache on"]
-  A --> C["Median time for 100 output tokens"]
-  B --> C
-```
+![One GPU runs the same prompt with KV caching off and on, then compares median generation time.](docs/generation.png)
 
 Use an idle CUDA GPU with room for the model and activations. Stop the serving lab first. Create an isolated environment on the instance with `python3 -m venv .venv-single` and activate it with `source .venv-single/bin/activate`. Install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) for the driver, then run the following.
 
@@ -187,14 +179,7 @@ Use `make gpu-benchmark MODEL_ID="$HOME/ai-platform-lab/models/qwen-3b"` for exi
 
 ### 2 · Dynamo routing
 
-```mermaid
-flowchart TD
-  R["Streaming requests"] --> D["Dynamo frontend · one cloud VM"]
-  D --> A["GPU 0 · vLLM and local KV"]
-  D --> B["GPU 1 · vLLM and local KV"]
-  A -. KV events .-> D
-  B -. KV events .-> D
-```
+![Dynamo routes requests to two vLLM workers with separate GPU caches.](docs/routing.png)
 
 Follow the [Docker and NVIDIA prerequisites](docs/deployment.md#before-launch). On one GPU, only run the startup check with `make dynamo-install`, `make dynamo-start WORKERS=1` and `make dynamo-stop`. For the comparison reserve two GPUs on one VM.
 
@@ -214,13 +199,7 @@ Repeat with `export GROUPS_COUNT=0` and a fresh RESULTS directory for unique doc
 
 ### 3 · Cross-host reuse
 
-```mermaid
-flowchart TD
-  A["Host A · prime 32 prefixes"] --> L["LMCache A · RAM"]
-  L --> S["Shared filesystem or managed cache"]
-  S --> R["LMCache B · RAM"]
-  R --> B["Host B · ask new questions"]
-```
+![Host A writes prefix blocks through LMCache to shared storage. Host B reads them from the same backend.](docs/sharing.png)
 
 The baseline bypasses both LMCache processes. This test calls the engines directly. [Install and start the matching engine on each host](docs/poc.md) **before each row**. The Make targets send traffic to an existing service. They do not select the live backend.
 
