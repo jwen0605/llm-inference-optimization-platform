@@ -11,6 +11,20 @@
 
 KV reuse depends on compatible token prefixes and model state. Similar meaning alone does not produce a hit. Cached tensors are sensitive. Separate trust domains, restrict access, and change the namespace with model revision, adapter, tokenizer or cache layout changes. A key prefix is only a naming convention. Enforce boundaries with ACLs and independent resources where required.
 
+## Distributed KV cache options
+
+The [reference architecture](architecture.png) uses AWS. Choose one path based on who should operate the cache and where your GPUs run.
+
+| Environment | Example stack | Who operates the cache? |
+|---|---|---|
+| AWS | vLLM + LMCache + [ElastiCache for Valkey](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/distributed-kv-caching.html) | AWS manages the specialized cache cluster. You run LMCache. |
+| Tencent Cloud | vLLM + [FlexKV](https://github.com/taco-project/FlexKV) on GPU hosts | You run Tencent's open-source cache manager and configure shared storage or peer transfer. |
+| Google Cloud | LMCache + [Bigtable](https://docs.lmcache.ai/mp/l2_storage/bigtable.html) or [Managed Lustre](https://cloud.google.com/blog/products/storage-data-transfer/choosing-google-cloud-managed-lustre-for-your-external-kv-cache) | Google manages storage. You configure KV reuse. |
+| Alibaba Cloud | [PAI FlashKV](https://www.alibabacloud.com/help/en/pai/inferx-kv-cache) | PAI provides a dedicated service for supported deployments. |
+| Azure, other clouds or on-premises | LMCache + [Mooncake Store](https://docs.lmcache.ai/kv_cache/mooncake.html) | You deploy and operate the distributed cache. |
+
+Only AWS has an optional cloud adapter example in this repository. The other rows are design alternatives. FlexKV and FlashKV change the integration above the storage layer too. A generic Redis or Valkey endpoint alone cannot enable cross-worker KV reuse.
+
 ## Local host memory
 
 Use a **new environment** on a supported Linux GPU machine. Preserve the historical vLLM 0.8.5.post1 environment. Select a matched CUDA, PyTorch, vLLM and LMCache build using the [installation guide](https://docs.lmcache.ai/getting_started/installation.html) and [compatibility matrix](https://docs.lmcache.ai/getting_started/compatibility.html). The external MP connector requires vLLM 0.20.0 or newer. The AWS path below follows its documented LMCache 0.5.8rc1 or newer requirement. These are lower bounds, not a tested package lock. Verify the installed server supports the flags in [server.py](../deploy/lmcache/server.py) and use the same LMCache release across participating hosts.

@@ -18,14 +18,23 @@ def percentile(values, p):
     return values[math.ceil(p * len(values) / 100) - 1] if values else None
 
 
+WORKLOAD = "employee-handbook-v1"
+QUESTIONS = (
+    "How many vacation days do I get?",
+    "How do I request sick leave?",
+    "What is the parental leave policy?",
+)
+
+
 def workload(index, groups, lines, seed):
-    # Warm-up uses negative indices. A new group starts near the first user token.
+    """Give related questions an identical fictional handbook prefix."""
     group = index % groups if groups else index
-    policy = f"Policy {seed}/{group}.\n" + "".join(
-        f"Zone {i}: check stock, request approval, then record the dispatch.\n"
+    policy = f"Handbook {seed}/{group}. Fictional employee benefits.\n" + "".join(
+        f"Team {i}: 15 vacation days a year, sick leave via the HR portal, "
+        "and 12 weeks of parental leave.\n"
         for i in range(lines)
     )
-    return policy + f"Ticket {index}. Summarize the steps for zone {index % lines}."
+    return policy + f"Ticket {index}. For team {index % lines}: {QUESTIONS[index % len(QUESTIONS)]}"
 
 
 def parse_sse(stream, start, clock=time.perf_counter):
@@ -103,10 +112,12 @@ def summarize(rows, duration, slo, hourly):
     ok = [r for r in rows if "error" not in r]
     tokens = [r["output_tokens"] for r in ok]
     total = sum(tokens) if tokens and None not in tokens else None
+    on_time = sum(r["ttft_ms"] <= slo for r in ok)
     info = dict(requests=len(rows), completed=len(ok), seconds=duration,
                 errors=dict(Counter(r["error"] for r in rows if "error" in r)),
                 requests_s=len(ok)/duration,
-                goodput_s=sum(r["ttft_ms"] <= slo for r in ok)/duration,
+                on_time=on_time, goodput_s=on_time/duration,
+                usd_per_on_time_request=hourly*duration/3600/on_time if on_time and hourly else None,
                 output_tokens=total, output_tok_s=total/duration if total else None,
                 usd_per_million_output=hourly*duration/3600*1e6/total if total and hourly else None)
     for metric in ("ttft_ms", "e2e_ms", "tpot_ms", "input_tokens", "output_tokens"):
@@ -127,7 +138,7 @@ def run(args, key, source="endpoint"):
         start = time.perf_counter()
         rows = list(pool.map(lambda i: measure(args, i, key), range(args.requests)))
         duration = time.perf_counter() - start
-    return {"schema": 1, "source": source, "started": started,
+    return {"schema": 2, "workload": WORKLOAD, "source": source, "started": started,
             "config": {k: v for k, v in vars(args).items() if k not in ("url", "out", "key_env")},
             "summary": summarize(rows, duration, args.slo_ms, args.hourly_usd), "samples": rows}
 

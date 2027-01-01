@@ -1,39 +1,34 @@
-# The employee handbook case
+# The employee handbook workshop
 
-**Should a company with 10,000 employees add GPUs when its AI assistant slows down?**
+An HR policy update triggers a rush of questions. Can the assistant start answering 95% of them within one second? Work through ten decisions, then recommend whether to add GPUs.
 
-Three employees ask different questions about the same 100-page handbook. In the baseline, three cold workers each process the full document. In the proposed design, workers can reuse matching calculations if that is faster than waiting or computing again.
+[Read the business case](../README.md) · [See the architecture](../docs/architecture.png) · [Start Lab 01](01.md)
 
-[Before and after](../README.md) · [中文完整案例](start-zh.md) · [Start with the first request](01.md)
+## Choose a lab
 
-## What you will learn
+All chapters can be read without setup. The last column applies only to the optional exercise.
 
-| Lab | Topic | Decision |
-|---|---|---|
-| 01 | [LLM Inference · Where does the time go?](01.md) | What should you investigate first? |
-| 02 | [vLLM · Keep the model ready](02.md) | Should a fresh process load the model again? |
-| 03 | [Performance Benchmark · How much traffic can one GPU handle?](03.md) | How many requests arrive together? |
-| 04 | [KV Cache · Reuse work within one answer](04.md) | Must it compute all earlier keys and values again? |
-| 05 | [Prefix Caching · Reuse the handbook](05.md) | Which parts of the handbook can different requests reuse? |
-| 06 | [KV-aware Routing · Wait or recompute?](06.md) | Is waiting 500 ms worth a cache hit? |
-| 07 | [Distributed KV Cache · When should workers share?](07.md) | When is a network read faster than recomputing? |
-| 08 | [Observability · Is the GPU overloaded?](08.md) | Should the on-call engineer scale immediately? |
-| 09 | [Kubernetes · What changes with a second replica?](09.md) | Will changing replicas from one to two double useful capacity? |
-| 10 | [Cost Optimization · Buy GPUs or optimize first?](10.md) | What evidence should you bring? |
+| Lab | Decision | Concept | Exercise |
+|---|---|---|---|
+| 01 | [Why does the first word take so long?](01.md) | Prefill and decode | Laptop |
+| 02 | [Should the model stay loaded?](02.md) | vLLM serving | GPU |
+| 03 | [How many requests can one GPU handle?](03.md) | Concurrency benchmarks | GPU |
+| 04 | [Why reuse earlier calculations?](04.md) | KV cache | Laptop |
+| 05 | [Can different questions share work?](05.md) | Prefix caching | GPU |
+| 06 | [Which GPU should answer?](06.md) | KV-aware routing | Laptop |
+| 07 | [When should workers share a cache?](07.md) | Offloading and shared storage | Laptop |
+| 08 | [Does high memory use mean overload?](08.md) | Observability | GPU |
+| 09 | [Will a second replica double capacity?](09.md) | Kubernetes | kubectl |
+| 10 | [Should we buy more GPUs?](10.md) | Cost per request | Laptop |
 
-## Your recommendation
+## Choose an exercise path
 
-1. Agree on a target, such as 95% of requests receiving text within one second.
-2. Compare requests meeting that target per second against peak demand.
-3. Test repeated versus unique prefixes. Compare local reads, remote reads and recomputation.
-4. Recommend more GPUs only if the measured bottleneck and remaining demand justify the expense.
+- **Laptop** — Use Python 3.10+ for Labs 01, 04, 06, 07 and 10. These cover synthetic traffic, recorded results, a routing simulation and offline configuration checks.
+- **One GPU** — Follow Labs 02, 03, 05 and 08 on a dedicated Linux host. Keep the server key in the same shell. Stop the lab stack when finished.
+- **Cluster planning** — Render the Kubernetes manifest in Lab 09. Compare [cloud storage options](../docs/cache.md#distributed-kv-cache-options) before choosing a shared cache.
 
-## Optional practice
+Use Bash from the project root and stop on any error. Use new result filenames for repeat runs.
 
-Read every chapter without running code. Open the exercise at the bottom of a chapter only when you want to reproduce a concept.
+## Make your recommendation
 
-- Laptop with Python 3.10+ — 01, 04, 06, 07 and 10. Includes simulation, offline checks and calculations.
-- One GPU — 02, 03, 05 and 08. Use a dedicated server and keep the same shell.
-- Local kubectl — 09. Inspect deployment files without creating a cluster.
-
-Use fresh output names. Stop lab services when finished and review cloud billing separately.
+Record peak demand, the number of requests per second that meet the target, and cost per on-time response. If the data is incomplete, specify the next experiment. The [single-GPU measurements](../docs/t4.md) give you a starting point.

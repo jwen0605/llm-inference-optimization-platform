@@ -29,7 +29,7 @@ python3 -m lab.compare results/{off,on}-g4/c*.json --out results/shared.html
 python3 -m lab.compare results/{off,on}-g0/c*.json --out results/unique.html
 ```
 
-Use Bash for brace expansion. Each sweep sends 32 measured requests per concurrency level, plus four warm-ups per level, with at most 64 generated tokens. Prefix groups cycle deterministically. Four warm-ups prime four groups. Zero groups varies the policy identifier early, though chat templates may still share a short prefix. Increase `REQUESTS=200` after a smoke test. Preserve raw files with new run names. Check disk space before collecting logs.
+Use Bash for brace expansion. Each sweep sends 32 measured requests per concurrency level, plus four warm-ups per level, with at most 64 generated tokens. Prefix groups cycle deterministically. Four warm-ups prime four groups. Zero groups varies the policy identifier early, though chat templates may still share a short prefix. Use `REQUESTS=200 bash lab/sweep.sh repeat 4` after a smoke test. Preserve raw files with new run names. Check disk space before collecting logs.
 
 * A single concurrency sweep measures a warmed endpoint over time. For independent cold samples, restart between runs, choose a new seed and use `--warmup 0`. A cold batch can warm itself. Measure the first request separately.
 * Keep model revision, tokenizer, hardware, flags, concurrency, workload, client placement and output cap fixed. Alternate run order and collect at least three repeats. Compare length distributions as the model may stop early. Record server-side prefix hit counters and load alongside timing.
@@ -47,7 +47,9 @@ Use Bash for brace expansion. Each sweep sends 32 measured requests per concurre
 | Goodput | Successful requests with TTFT at or under the target per wall second. Default target is an illustrative 1,000 ms |
 | USD per million output tokens | Optional total hourly USD × batch seconds ÷ 3,600 × 1,000,000 ÷ generated tokens |
 
-Use `--hourly-usd` with a total configuration price that includes any cache and compute costs. This extrapolates sustained utilization and excludes idle time and startup. It cannot substitute for a bill. If any successful stream lacks output usage, cost and token throughput stay unavailable. TPOT excludes single-token or single-chunk responses. The JSON contains sample counts. P50, P95 and P99 use nearest rank on successes. Eight samples give a weak tail estimate.
+Use `--hourly-usd` with a total configuration price that includes any cache and compute costs. This extrapolates sustained utilization and excludes idle time and startup. It cannot substitute for a bill. If any successful stream lacks output usage, cost per million tokens and token throughput stay unavailable. TPOT excludes single-token or single-chunk responses. The JSON contains sample counts. P50, P95 and P99 use nearest rank on successes. Eight samples give a weak tail estimate.
+
+The employee-handbook-v1 workload rotates three fictional HR questions. The report rejects comparisons with older warehouse prompts. With `--hourly-usd`, the JSON field `usd_per_on_time_request` divides measured batch cost by successful requests that met the TTFT target. It is unavailable when none qualified or no price was supplied.
 
 The client opens a fresh HTTP connection per request, expects single-line JSON SSE data events and a final `[DONE]`, and applies a socket inactivity timeout. No automatic retries are made. The benchmark exits nonzero on any request error. A failed warm-up stops the run before measurement. For HTTP 401, verify that the correct key variable is exported in the current terminal without printing its value.
 

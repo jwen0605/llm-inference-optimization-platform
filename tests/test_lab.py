@@ -54,6 +54,20 @@ class Streaming(unittest.TestCase):
         self.assertEqual(prefix(0, 4), prefix(4, 4))
         self.assertNotEqual(prefix(0, 0), prefix(4, 0))
 
+    def test_handbook_questions(self):
+        prompts = [bench.workload(i, 1, 4, 42) for i in range(3)]
+        self.assertEqual(len({p.split("Ticket")[0] for p in prompts}), 1)
+        for prompt, question in zip(prompts, bench.QUESTIONS):
+            self.assertTrue(prompt.endswith(question))
+
+    def test_cost_excludes_late_and_failed_replies(self):
+        row = dict(ttft_ms=20, tpot_ms=None, e2e_ms=24, input_tokens=8, output_tokens=1)
+        rows = [row, dict(row, ttft_ms=22), {"error": "timeout"}]
+        result = bench.summarize(rows, 2, 20, 3.6)
+        self.assertEqual(result["on_time"], 1)
+        self.assertAlmostEqual(result["usd_per_on_time_request"], 0.002)
+        self.assertIsNone(bench.summarize(rows, 2, 10, 3.6)["usd_per_on_time_request"])
+
     def test_target(self):
         for u in ["http://example.org", "http://user@localhost", "http://localhost?secret",
                   "http://127.0.0.1/v1/chat", "https://localhost:bad"]:
@@ -71,9 +85,11 @@ class Streaming(unittest.TestCase):
             a = bench.options(["--url", url, "--requests", "4", "--warmup", "1", "--label", "<test>"])
             r = bench.run(a, "fixture", "synthetic")
         self.assertEqual(r["summary"]["output_tokens"], 24)
-        for forbidden in ("fixture", url, "Zone 0"):
+        for forbidden in ("fixture", url, "Team 0"):
             self.assertNotIn(forbidden, json.dumps(r))
         self.assertIn("&lt;test&gt;", compare.render([r]))
+        with self.assertRaisesRegex(ValueError, "workload version"):
+            compare.render([r, dict(r, workload="legacy")])
         with self.assertRaises(ValueError):
             compare.render([r, dict(r, source="endpoint")])
         with self.assertRaises(ValueError):

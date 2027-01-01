@@ -8,6 +8,8 @@ from pathlib import Path
 def render(reports):
     if len({r["source"] for r in reports}) != 1:
         raise ValueError("Keep synthetic runs separate from endpoint measurements")
+    if len({r.get("workload", "legacy") for r in reports}) != 1:
+        raise ValueError("Choose reports from the same workload version")
     keys = ("model", "groups", "lines", "seed", "max_tokens", "requests", "warmup", "slo_ms")
     if len({tuple(r["config"][k] for k in keys) for r in reports}) != 1:
         raise ValueError("Incompatible workloads or SLOs. Compare like with like.")
@@ -25,9 +27,13 @@ def render(reports):
         measures = ["p95_ttft_ms", "p95_e2e_ms", "p50_tpot_ms", "output_tok_s",
                     "goodput_s", "usd_per_million_output"]
         cells = "".join(f"<td>{number(s[m])}</td>" for m in measures)
+        if reports[0]["source"] != "synthetic":
+            cost = s.get("usd_per_on_time_request")
+            cells += "<td>—</td>" if cost is None else f"<td>{cost:.4g}</td>"
         state = "fail" if s["errors"] else "ok"
         rows.append(f"<tr><th>{esc(c['label'])}</th><td>{c['concurrency']}</td>"
                     f"<td class='{state}'>{s['completed']}/{s['requests']}</td>{cells}</tr>")
+    cost_header = "" if reports[0]["source"] == "synthetic" else "<th>USD per<br>on-time reply</th>"
     description = " · ".join(f"{k.replace('_',' ')} {esc(cfg[k])}" for k in keys)
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -40,12 +46,12 @@ font-variant-numeric:tabular-nums}}td,th{{text-align:right;border-bottom:1px sol
 padding:16px 12px;white-space:nowrap}}th:first-child{{text-align:left}}thead{{background:#142d41;
 color:white;font-size:13px}}.ok{{color:#087662}}.fail{{color:#a42a15;background:#ffe6dc}}
 p{{color:#486070;max-width:80ch}}small{{font-size:12px;font-weight:400}}</style>
-<header>INFERENCE LAB / 0.1</header><h1>{title}</h1><p>{description}</p>
+<header>INFERENCE LAB</header><h1>{title}</h1><p>{esc(reports[0].get("workload", "legacy"))} · {description}</p>
 <div><table><thead><tr><th>Run</th><th>Clients</th><th>Success</th><th>P95 TTFT<br>ms</th>
 <th>P95 E2E<br>ms</th><th>P50 TPOT<br>ms</th><th>Output<br>tok/s</th><th>Goodput<br>req/s</th>
-<th>USD / 1M<br>output tokens</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>
+<th>USD / 1M<br>output tokens</th>{cost_header}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <h3>Read the success count first</h3><p>Latency excludes failed requests. Goodput counts successful
-requests meeting the first-token target per wall second. Compare at equal concurrency to isolate
+requests meeting the first-token target per wall second. Cost per on-time reply divides the batch cost by that successful count. Compare at equal concurrency to isolate
 a change. A dash means unavailable. Small samples give unstable tail estimates.</p>
 <p>{"This fixture emits canned text and synthetic token counts. No model or GPU ran." if title.startswith("Synthetic") else "Client timings include transport. Inspect JSON for usage coverage and failure categories."}</p></html>"""
 

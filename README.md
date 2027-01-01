@@ -2,93 +2,71 @@
 
 **How can an enterprise serve more AI users without continually adding GPUs?**
 
-A company with 10,000 employees uses an AI assistant for HR policies, technical manuals and product information. After a policy update, people wait longer for answers. Before approving more GPUs, the infrastructure team investigates how often the system processes the same pages.
+This case study explores how to reduce response times and GPU costs by reusing work across requests. Follow the [10 labs](workshop/README.md) without running code, or jump to the [T4 benchmarks](docs/t4.md) and [architecture](#reference-architecture).
 
-[Read in Chinese](workshop/start-zh.md) · [Explore all 10 decisions](workshop/README.md) · [Measured T4 results](docs/t4.md)
+## One handbook, three questions
 
-## Three employees, one 100-page handbook
+Imagine a company with 10,000 employees. HR updates a 100-page handbook. As questions pour in, the internal assistant gets slower and the team considers buying more GPUs.
 
-This is an illustrative case. Assume each authorized request starts with the same handbook tokens, the context fits the model, and the first request has already populated its cache.
+A round-robin load balancer spreads requests evenly, but it cannot see which GPU has already processed the handbook. With isolated caches, three workers can do the same expensive calculation three times.
 
-| Employee | Question | Before · round robin, cold replicas | After · cache-aware placement |
+| Employee | Question | Before · Round robin | After · Cache-aware routing |
 |---|---|---|---|
-| A | How many vacation days do I get? | GPU 1 processes the handbook | GPU 1 processes and caches eligible blocks |
-| B | How do I request sick leave? | GPU 2 processes it again | Reuse GPU 1 if its queue is short |
-| C | What is the parental leave policy? | GPU 3 processes it again | If GPU 1 is busy, fetch shared blocks or recompute on an idle worker |
+| A | How many vacation days do I get? | GPU 1 reads the handbook. | GPU 1 processes it and keeps reusable calculations. |
+| B | How do I request sick leave? | GPU 2 reads it again. | If GPU 1 has a short queue, reuse its work. |
+| C | What is the parental leave policy? | GPU 3 reads it again. | If GPU 1 is busy, compare the cost of fetching cached data with processing the text locally. |
 
-**Why costs rise.** Independent caches leave work stranded on one host. A load balancer that cannot see cache state may send repeated text to cold workers. Repeated processing consumes GPU time, queues grow and users wait. Extra replicas cost money and can start with empty caches.
-
-**What changes.** NVIDIA Dynamo considers both cache overlap and current load. vLLM generates each employee’s own answer. LMCache can move reusable calculations into host RAM, and a shared backend can make them available to other servers.
-
-If a retrieval system sends different passages, shared prefixes may be short. Retrieve only relevant, authorized text first. Never send an entire handbook just to improve the hit rate.
-
-## Three decisions before adding GPUs
-
-| Decision | Example | Recommendation |
-|---|---|---|
-| Add capacity or optimize first? | Long prompts repeat during the morning peak. | Measure repeated prefill and goodput. Optimize and retest before adding replicas. |
-| Prefer a cache hit or a shorter queue? | GPU 1 waits 500 ms. Idle GPU 2 can recompute in 200 ms. | With other costs equal, GPU 2 saves at least 300 ms. |
-| Keep blocks local or share them? | A remote read costs 40 ms versus 100 ms to recompute. | Share if the full transfer path stays faster and its cost is justified. |
-
-## Reference architecture
-
-![Dynamo selects GPU workers on EKS, with optional shared KV storage](docs/architecture.png)
-
-| Cache tier | Benefit | Cost or limit |
-|---|---|---|
-| GPU VRAM | Immediate access for active requests | Limited space alongside model weights |
-| CPU RAM | More local capacity | Host-to-GPU transfer |
-| Local NVMe | More storage per dollar in many deployments | Disk I/O and host locality |
-| Distributed cache | Reuse across hosts | Network latency, infrastructure and operations |
-
-The AWS diagram is a design proposal. The lab provides separate component examples. The 100-page scenario was not run on the T4 with its 4,096-token limit.
-
-## What one Tesla T4 showed
-
-Two separate experiments on Tencent Cloud with Qwen2.5-3B illustrate different decisions.
-
-**1. Reuse work during generation.** With 1,024 input tokens and 100 output tokens, enabling the KV cache cut median generation time from **33.31 s to 3.85 s**. This measured reuse within a single answer. Cross-request reuse needs its own test.
-
-**2. Balance throughput and waiting time.** With vLLM, increasing concurrency from 1 to 8 produced about **6× more output tokens per second** across all users. The wait for the first token also grew.
-
-| Concurrent requests | Combined output | P95 time to first token |
-|---:|---:|---:|
-| 1 | 38.68 tokens/s | 181 ms |
-| 8 | 233.84 tokens/s | 1,121 ms |
-
-If the goal is for 95% of requests to start answering within one second, the 8-request run missed it. **Test 2 and 4 concurrent requests next** before deciding whether to buy another GPU. These are small samples. [See the original lab measurements and limits](docs/t4.md).
-
-These experiments measured one GPU. The routing simulator uses invented timing assumptions. The proposed multi-host design still needs a live test.
+Each employee gets a fresh answer. The example assumes the same authorized text appears at the start of each prompt, fits the model and remains cached. In a retrieval system, send only relevant passages the employee can access.
 
 ## What you will learn
 
-| Lab | Topic | Decision |
+- [Measure the bottleneck](workshop/01.md). Separate time spent waiting, reading the prompt and generating the answer.
+- [Reuse calculations](workshop/04.md). See how a key-value (KV) cache helps within one answer and how matching prefixes enable reuse across requests.
+- [Choose a worker](workshop/06.md). Decide when an idle GPU beats a busy one with a cache hit.
+- [Scale across hosts](workshop/07.md). Compare local memory, shared storage and [cloud options](docs/cache.md#distributed-kv-cache-options).
+- [Make a capacity recommendation](workshop/10.md). Weigh latency, throughput and cost before adding GPUs.
+
+## What one Tesla T4 showed
+
+Two earlier experiments used Qwen2.5-3B on Tencent Cloud. They answer different questions.
+
+| Experiment | Baseline | Change | Finding |
+|---|---|---|---|
+| Generate 100 tokens after 1,024 input tokens | Cache off · 33.31 s | Cache on · 3.85 s | **8.65× speedup** within one answer |
+| Serve 512 input and 200 output tokens per request | 1 client · 38.68 output tokens/s | 8 clients · 233.84 output tokens/s | **6.05× aggregate throughput** |
+| Wait for the first token in that serving test | 1 client · 181 ms P95 | 8 clients · 1,121 ms P95 | The higher load missed a one-second target |
+
+**Capacity decision** — If 95% of requests must start receiving text within one second, test two and four concurrent clients next. The original samples were small. [See measurements and limitations](docs/t4.md).
+
+The benchmark client uses a short fictional handbook. The 100-page scenario is illustrative. The single-GPU tests did not measure multi-host cache reuse, Dynamo performance or production cost savings.
+
+## Reference architecture
+
+![Proposed AWS design with a Dynamo frontend, vLLM workers, host RAM and optional shared KV storage](docs/architecture.png)
+
+**NVIDIA Dynamo** selects a worker based on cache overlap and load. **vLLM** generates the answer. **LMCache** can move cached calculations into host memory and connect to a shared backend. The repository includes separate [deployment examples](docs/deployment.md) for evaluating these components.
+
+## Three engineering trade-offs
+
+1. **Add GPUs or optimize first?** Measure how many requests per second meet the latency target. Reduce repeated prompt processing and retest at peak load. Add capacity if GPU saturation still prevents the service from meeting demand.
+2. **Cache hit or shorter queue?** GPU 1 has a hit but a 500 ms queue. GPU 2 can start now and process the prompt in 200 ms. With other costs equal, GPU 2 saves at least 300 ms.
+3. **Local or distributed cache?** Compare the full retrieval time with the time saved by avoiding computation.
+
+| Storage tier | Why use it? | What to watch |
 |---|---|---|
-| 01 | [LLM Inference · Where does the time go?](workshop/01.md) | What should you investigate first? |
-| 02 | [vLLM · Keep the model ready](workshop/02.md) | Should a fresh process load the model again? |
-| 03 | [Performance Benchmark · How much traffic can one GPU handle?](workshop/03.md) | How many requests arrive together? |
-| 04 | [KV Cache · Reuse work within one answer](workshop/04.md) | Must it compute all earlier keys and values again? |
-| 05 | [Prefix Caching · Reuse the handbook](workshop/05.md) | Which parts of the handbook can different requests reuse? |
-| 06 | [KV-aware Routing · Wait or recompute?](workshop/06.md) | Is waiting 500 ms worth a cache hit? |
-| 07 | [Distributed KV Cache · When should workers share?](workshop/07.md) | When is a network read faster than recomputing? |
-| 08 | [Observability · Is the GPU overloaded?](workshop/08.md) | Should the on-call engineer scale immediately? |
-| 09 | [Kubernetes · What changes with a second replica?](workshop/09.md) | Will changing replicas from one to two double useful capacity? |
-| 10 | [Cost Optimization · Buy GPUs or optimize first?](workshop/10.md) | What evidence should you bring? |
+| GPU VRAM | Fastest access during generation | Capacity competes with model weights |
+| CPU RAM | More space on the same host | Transfer time back to the GPU |
+| Local NVMe | Lower cost per stored byte in many deployments | Disk latency and host locality |
+| Distributed cache | Reuse across machines | Network delay, storage cost and operations |
 
-**No setup required to read.** Each chapter opens with the business problem, the proposed change and how to judge it. Commands are optional. [Choose a practical exercise](workshop/README.md#optional-practice).
+## Try it on a laptop
 
-## Distributed KV cache options
+From the project root, run the routing simulation with Python 3.10 or newer. No GPU or downloads are required once you have the repo.
 
-The diagram uses AWS as an example. Choose one path based on who should operate the cache and where your GPUs run.
+```bash
+python3 -m lab.routing
+```
 
-| Environment | Example stack | Who operates the cache? |
-|---|---|---|
-| AWS | vLLM + LMCache + [ElastiCache for Valkey](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/distributed-kv-caching.html) | AWS manages the specialized cache cluster. You run LMCache. |
-| Tencent Cloud | vLLM + [FlexKV](https://github.com/taco-project/FlexKV) on GPU hosts | You run Tencent's open-source cache manager and configure shared storage or peer transfer. |
-| Google Cloud | LMCache + [Bigtable](https://docs.lmcache.ai/mp/l2_storage/bigtable.html) or [Managed Lustre](https://cloud.google.com/blog/products/storage-data-transfer/choosing-google-cloud-managed-lustre-for-your-external-kv-cache) | Google manages storage. You configure KV reuse. |
-| Alibaba Cloud | [PAI FlashKV](https://www.alibabacloud.com/help/en/pai/inferx-kv-cache) | PAI provides a dedicated service for supported deployments. |
-| Azure, other clouds or on-premises | LMCache + [Mooncake Store](https://docs.lmcache.ai/kv_cache/mooncake.html) | You deploy and operate the distributed cache. |
+In the **burst** rows, compare how 200 requests split between workers. Always preferring a hit sends all 200 to one worker. Considering queue time splits them 102 / 98. These are [simulated results](docs/experiments.md).
 
-Only AWS has an optional cloud adapter example in this repository. The other rows are design alternatives. FlexKV and FlashKV change the integration above the storage layer too. A generic Redis or Valkey endpoint alone cannot enable cross-worker KV reuse.
-
-[Distributed cache guide](docs/cache.md) · [Validation record](docs/validation.md) · [MIT license](LICENSE)
+[All labs](workshop/README.md) · [Run a GPU test](docs/deployment.md) · [Compare cloud backends](docs/cache.md#distributed-kv-cache-options) · [MIT license](LICENSE)
