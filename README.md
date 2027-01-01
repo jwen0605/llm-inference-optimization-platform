@@ -1,6 +1,6 @@
 # Enterprise LLM inference · Is a shared KV cache worth the cost?
 
-An AWS-first enterprise is scaling a self-hosted vLLM assistant across GPU instances. Employees ask different questions about the same long documents. When the next request lands on another GPU, the model may process the entire document again.
+An enterprise is scaling a self-hosted vLLM assistant across GPU instances. Employees ask different questions about the same long documents. When the next request lands on another GPU, the model may process the entire document again.
 
 **The customer decision** — Keep GPU-local caching, operate shared storage, or pay for a managed cache? This proof of concept tests whether faster first responses justify the extra network, storage and operations costs.
 
@@ -10,9 +10,22 @@ An AWS-first enterprise is scaling a self-hosted vLLM assistant across GPU insta
 |---|---|---|
 | A · GPU baseline | vLLM prefix cache on each GPU | What does repeated prefill cost when traffic changes hosts? |
 | B · Self-managed | GPU + LMCache host RAM + shared filesystem | Can a second host reuse blocks at an acceptable operating cost? |
-| C · Managed | GPU + LMCache host RAM + Amazon ElastiCache for Valkey | Is the managed service worth its price for a small operations team? |
+| C · Managed | GPU + LMCache host RAM + a managed distributed cache | Is the managed service worth its price for a small operations team? |
 
 LMCache runs on both hosts in B and C. Only the shared storage changes. Local RAM or NVMe alone cannot share blocks across machines.
+
+## Trade-offs
+
+| Decision | Benefit | Cost or risk |
+|---|---|---|
+| Stay GPU-local | Fast hits with no network dependency | Another replica may repeat the entire prefill |
+| Route to a warm GPU with Dynamo | Reuse existing blocks without transferring them | A long queue can erase the gain |
+| Share a filesystem | Control placement, capacity and portability | Your team owns performance, cleanup and recovery |
+| Use a managed cache | Delegate backend maintenance and availability tasks | Service charges, network dependency and provider-specific integration |
+
+**When does sharing pay off?** If a cold worker needs 200 ms to recompute a prefix, a 70 ms fetch and restore could save 130 ms. At 250 ms, recomputing wins. These are illustrative timings. Include queue time, misses and storage charges in the final decision.
+
+Start with the GPU baseline. Add sharing only if remote reads improve P95 time to first token at the required throughput. Choose between self-managed and managed storage by comparing total cost per million output tokens, including operator time. If neither meets the target, keep the baseline or test routing alone.
 
 ## How the request travels
 
@@ -20,7 +33,31 @@ LMCache runs on both hosts in B and C. Only the shared storage changes. Local RA
 
 **Blue lines show routing.** NVIDIA Dynamo can favor a worker that already has a matching prefix, subject to queue pressure. **Green lines show data movement.** A different worker can load stored attention tensors and generate a fresh answer.
 
-The diagram shows the target AWS design. The controlled experiment calls two workers directly so routing cannot hide a remote miss. The [Dynamo routing experiment](docs/deployment.md) runs separately. This project does not provision EKS, a gateway or storage.
+The diagram uses Amazon EKS and ElastiCache as one deployment example. The controlled experiment calls two workers directly so routing cannot hide a remote miss. The [Dynamo routing experiment](docs/deployment.md) runs separately. This project does not provision EKS, a gateway or storage.
+
+## Installation
+
+Download or clone the repository and open its root directory. Pick the experiment that matches your hardware.
+
+**One Linux host · NVIDIA Dynamo routing.** Install the NVIDIA driver, [Docker Engine and Compose](https://docs.docker.com/engine/install/), [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), curl and Python 3.10+. Configure Docker for GPU access. The launcher pulls the Dynamo runtime and model.
+
+```bash
+nvidia-smi
+docker compose version
+WORKERS=1 bash dynamo.sh up
+curl -fsS http://127.0.0.1:8000/v1/models
+bash dynamo.sh down
+```
+
+One GPU checks inference. Use [two GPUs to compare routing policies](docs/deployment.md#compare-routing-policies).
+
+**Two Linux hosts · Distributed KV cache.** [Install vLLM and LMCache on both machines](docs/poc.md#installation), download identical model weights and set the local credentials. Then select a backend.
+
+| Run | Additional setup | Start the engine on each host |
+|---|---|---|
+| A | No cache server | `bash deploy/lmcache/engine.sh gpu` |
+| B | [Mount shared storage and start LMCache](docs/cache.md#self-managed-shared-l2) | `bash deploy/lmcache/engine.sh lmcache` |
+| C | [Connect the managed cache and start LMCache](docs/cache.md#optional-shared-l2-on-aws) | `bash deploy/lmcache/engine.sh lmcache` |
 
 ## Run the customer PoC
 
@@ -30,18 +67,14 @@ The diagram shows the target AWS design. The controlled experiment calls two wor
 
 After all three runs, execute `python3 -m lab.compare` on host B. It reads your measured results. No example performance numbers are bundled.
 
-## Recommendation to validate
-
-For an AWS-first team with limited operations capacity, start by evaluating **ElastiCache**. Adopt it only if remote hits lower tail latency, generation stays within target and the total cost fits the budget. Favor self-managed storage for private deployments or portability when the team can operate it. Keep GPU-local caching if prefixes rarely repeat or transfers take longer than recomputation.
-
 ## Distributed cache options
 
 | Provider | Technology | Integration in this repo |
 |---|---|---|
-| AWS | ElastiCache for Valkey with distributed KV caching | Optional LMCache adapter configuration |
 | Tencent Cloud | FlexKV with shared storage or peer transfer | Self-managed alternative |
 | Google Cloud | Bigtable or Managed Lustre | Storage alternatives |
 | Alibaba Cloud | PAI FlashKV | Platform-specific alternative |
+| AWS | ElastiCache for Valkey with distributed KV caching | Optional LMCache adapter configuration |
 | Azure, other clouds or on premises | Mooncake Store with LMCache | Self-managed alternative |
 
 [Compare providers and configure storage](docs/cache.md). The lab includes a filesystem adapter and an AWS adapter. No cloud resources are provisioned. These backends have different connector requirements.

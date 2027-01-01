@@ -2,11 +2,64 @@
 
 **Scenario** — An employee asks about vacation on host A. Another asks about sick leave on host B. The identical token prefix contains a handbook. The final question differs. Reusing the prefix avoids some prefill work without reusing an answer. Similar meaning alone does not qualify.
 
-## Prepare once
+## Installation
+
+Run these steps on both Linux hosts from the repository root. This example uses Python 3.12 with compatible CUDA 13 wheels. Check the [LMCache installation guide](https://docs.lmcache.ai/getting_started/installation.html) and [vLLM compatibility table](https://docs.lmcache.ai/getting_started/compatibility.html) before choosing versions. For other CUDA builds, follow the matching wheel instructions. The ranges below are minimums, not a tested lockfile.
+
+### 1. Create an isolated environment
+
+```bash
+nvidia-smi
+python3.12 -m venv .venv-poc
+source .venv-poc/bin/activate
+python -m pip install --upgrade pip
+python -m pip install 'vllm>=0.20.0' 'lmcache>=0.5.8rc1' aiofiles huggingface_hub
+python -m pip check
+python -c 'import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name())'
+python -c 'from lmcache.integration.vllm.lmcache_mp_connector import LMCacheMPConnector'
+lmcache server --help
+```
+
+For C, also run `python -m pip install boto3 'valkey-glide-sync>=2.3.0'` and repeat `python -m pip check`. Compare `python -m pip freeze` on both hosts. Resolve version differences before benchmarking.
+
+### 2. Prepare weights and credentials
+
+Use the same model revision on both machines. If you already have matching weights, point MODEL_DIR at that directory and skip the download.
+
+```bash
+export MODEL_DIR="$HOME/ai-platform-lab/models/qwen-3b"
+hf download Qwen/Qwen2.5-3B-Instruct --local-dir "$MODEL_DIR"
+test -s "$MODEL_DIR/config.json"
+```
+
+Create a private key once per host. The command refuses to overwrite an existing file.
+
+```bash
+python - <<'PYKEY'
+import os, secrets
+path = os.path.expanduser("~/.kv-lab-vllm.key")
+with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    f.write(secrets.token_urlsafe(32))
+PYKEY
+```
+
+### 3. Prepare each terminal
+
+```bash
+source .venv-poc/bin/activate
+export MODEL_DIR="$HOME/ai-platform-lab/models/qwen-3b"
+export VLLM_API_KEY="$(cat "$HOME/.kv-lab-vllm.key")"
+export PYTHONHASHSEED=0
+export LMCACHE_API_KEY_FILE="$HOME/.inference-lab-lmcache.key"
+```
+
+Adjust MODEL_DIR if you reused weights. For A, continue directly to [startup](#start-one-configuration-at-a-time). For B and C, create the separate LMCache key using the [key setup instructions](cache.md#local-host-memory). Stop before the local-only server commands.
+
+### Keep the comparison fair
 
 Use two dedicated Linux GPU hosts with the same GPU type, drivers, model revision, tokenizer, FP16 precision and software versions. Use a compatible vLLM and LMCache environment per the [setup guide](cache.md#local-host-memory). Run from the repo root. On each host set MODEL_DIR to a local Qwen2.5-3B-Instruct directory and export a private VLLM_API_KEY in the engine and client terminals. Use separate credentials for LMCache. Keep ports local.
 
-For B and C, follow the key creation steps in the setup guide on both machines. Set PYTHONHASHSEED=0 and export LMCACHE_API_KEY_FILE in the server and engine terminals. Skip the local-only server. Use identical chunk settings and an isolated shared directory or key namespace per trial. Verify the shared deployment before measuring.
+For B and C, use identical chunk settings and an isolated shared directory or key namespace per trial. Verify the shared deployment before measuring.
 
 ## Start one configuration at a time
 
