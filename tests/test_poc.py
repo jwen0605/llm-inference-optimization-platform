@@ -39,3 +39,14 @@ class CacheTrial(unittest.TestCase):
             path.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 compare.compare(folder)
+
+    def test_relative_changes(self):
+        rows = [("gpu", 200, 20, 50), ("shared", 150, 22, 60)]
+        line = list(compare.table(rows))[-1]
+        self.assertIn("+25.00%", line)
+        self.assertIn("-10.00%", line)
+        self.assertIn("+20.00%", line)
+
+    def test_missing_change(self):
+        for base, value in [(0, 1), (None, 1), (1, None)]:
+            self.assertEqual(compare.improvement(base, value), "n/a")

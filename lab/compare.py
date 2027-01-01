@@ -23,8 +23,25 @@ def compare(folder):
     return rows
 
 
+def improvement(base, value, lower=True):
+    if base is None or base <= 0 or value is None:
+        return "n/a"
+    delta = (value - base) / base
+    return f"{-delta if lower else delta:+.2%}" if delta else "0.00%"
+
+
+def table(rows):
+    yield "| Cache | P95 TTFT ms | TTFT reduction | P95 TPOT ms | TPOT reduction | Output tok/s | Throughput change |"
+    yield "|---|---:|---:|---:|---:|---:|---:|"
+    for mode, *values in rows:
+        cells = [mode]
+        for i, value in enumerate(values, 1):
+            cells.append("n/a" if value is None else f"{value:.2f}")
+            cells.append("baseline" if mode == "gpu" else
+                         improvement(rows[0][i], value, lower=i != 3))
+        yield "| " + " | ".join(cells) + " |"
+
+
 if __name__ == "__main__":
-    print("Cache | P95 TTFT ms | P95 TPOT ms | Output tokens/s")
-    for row in compare(sys.argv[1] if len(sys.argv) > 1 else "results"):
-        print(" | ".join("n/a" if x is None else str(round(x, 2))
-                         if isinstance(x, float) else x for x in row))
+    for line in table(compare(sys.argv[1] if len(sys.argv) > 1 else "results")):
+        print(line)
