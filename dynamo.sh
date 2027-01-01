@@ -25,8 +25,8 @@ case "${1:-up}" in
     count=$(echo "$config" | sed -n '1p')
     mode=$(echo "$config" | sed -n '2p')
     model=$(echo "$config" | sed -n '3p')
-    dest="results/dynamo-$count-$mode-${2:-4}-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p results && mkdir "$dest"
+    dest="${RESULTS:-results}/dynamo-$count-$mode-${2:-4}-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "${RESULTS:-results}" && mkdir "$dest"
     snapshot() {
       for ((i=0; i<count; i++)); do
         curl -fsS "http://127.0.0.1:$((8081+i))/metrics" > "$dest/worker-$i-$1.prom"
@@ -34,7 +34,7 @@ case "${1:-up}" in
     }
     snapshot before
     unset VLLM_API_KEY
-    python3 -m lab.bench --model "$model" --label "$mode-$count" --groups "${2:-4}" \
+    python3 -m lab.bench --profile "${PROFILE:-hr}" --model "$model" --label "$mode-$count" --groups "${2:-4}" \
       --requests "${REQUESTS:-32}" --concurrency 4 --lines 32 --out "$dest/run.json"
     snapshot after
     echo "Saved benchmark and worker counters to $dest"

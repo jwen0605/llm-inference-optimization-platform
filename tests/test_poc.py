@@ -34,14 +34,14 @@ class CacheTrial(unittest.TestCase):
                               summary=dict(completed=32, errors={}, p95_ttft_ms=1,
                                            p95_tpot_ms=None, output_tok_s=None))
                 path.write_text(json.dumps(report))
-            self.assertEqual(len(compare.compare(folder)), 3)
+            self.assertEqual(len(compare.reports(folder)), 3)
             report["config"]["requests"] = 16
             path.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "mismatch"):
-                compare.compare(folder)
+                compare.reports(folder)
 
     def test_relative_changes(self):
-        rows = [("gpu", 200, 20, 50), ("shared", 150, 22, 60)]
+        rows = [("gpu", 200, 20, 50, 5), ("shared", 150, 22, 60, 6)]
         line = list(compare.table(rows))[-1]
         self.assertIn("+25.00%", line)
         self.assertIn("-10.00%", line)

@@ -79,22 +79,30 @@ Check registration with `curl -fsS -H "Authorization: Bearer $VLLM_API_KEY" http
 
 Use the matching label in both terminals. The label records the configuration you started. It cannot switch or detect backends.
 
-**On host A** run `bash trial.sh gpu prime`. Wait for pending writes to finish and verify publication for shared storage.
+Use the [two-host command table](../README.md#3--cross-host-reuse). Set the same PROFILE and trial name on each host, for example `export PROFILE=mixed RESULTS=results/mixed-01`. Choose a new directory and backend namespace for each repetition.
 
-**On host B** run `bash trial.sh gpu read`, then `bash trial.sh gpu control`. Repeat the full sequence with `shared` and `elasticache` in place of `gpu`. Restart both engines and LMCache processes between configurations.
+1. On A, prime the documents. Verify that asynchronous storage writes have finished before sending any handbook requests to B.
+2. On B, run the read phase once, then the control phase. Restart B before control to remove local state for a fully cold trial. Keep storage available. Check the backend separately for reads.
+3. Stop the engine, drain pending writes and stop LMCache before starting the next configuration. Run GPU only plus one or both alternatives. For the managed comparison use the same EC2 pair for every configuration.
+4. On B, use `make cache-compare` for reads and `make cache-compare PHASE=control` for controls. Keep results from different software versions or trials separate. The benchmark checks workload settings but cannot verify hardware or service identity.
 
-Each phase sends 32 requests at concurrency four, one per document, with a 64-token response limit. Tickets 0–31 and 32–63 map to the same 32 documents but different questions. Control changes the document ID near the beginning. A common chat template can still match. Compare control timings separately. For independent cold controls, restart B before control.
-
-On B, run `python3 -m lab.compare`. Inspect the matching control JSON files under results. Use a fresh RESULTS directory for repeats and pass that directory to the comparison command. Alternate configuration order across trials. Thirty-two requests provide a smoke test, not a production P95 estimate.
+Each phase sends 32 requests at concurrency four with a 64-token output limit. Tickets 0–31 prime different documents. Tickets 32–63 reuse their prefixes with new questions. Control changes the seed and body. Run repeated trials in alternating order before making any production latency claim.
 
 ## Decision record
+
+On a dedicated host, the client samples [LMCache MP counters](https://docs.lmcache.ai/mp/observability/metrics.html) at 127.0.0.1:8080/metrics before and after shared and managed phases. Leave port 8080 private and dedicated to the lab. Check the installed version exposes these metrics. No label values or credentials are stored in reports.
+
+- **Observed** means the L2 hit-token or completed-chunk counter increased during the window. Verify the storage mount or adapter, compare against control, and corroborate with backend reads. This signal alone cannot attribute a hit to a specific request.
+- **L2 token coverage** divides L2 hit tokens by requested lookup tokens minus L1 hits. Unserved tokens are the remainder, including any failed loads. It differs from the percentage of requests with hits. Loaded chunks can include prefetches. Do not subtract these from queries to infer misses.
+- **Unknown** means insufficient evidence. Missing initial series, an endpoint error, changing labels or a counter reset can prevent a delta. Warm the exporter with unrelated documents and repeat using fresh trial data. A reported zero requires a valid denominator.
+- For the optional cost column set `export HOURLY_USD=5.50` before each reader phase, replacing the example with the actual total hourly price of that configuration. Leave unset for unavailable. Set `CACHE_IFACE` to your Linux network interface (for example `export CACHE_IFACE=eth0`) to record total received MiB during the phase, including unrelated traffic. For retrieval latency and recomputed tokens use [LMCache tracing](https://docs.lmcache.ai/mp/observability/traces.html) and engine telemetry where available. Do not treat TTFT as retrieval time.
 
 Record one row per configuration and repetition. Use the same measurement window for throughput and costs.
 
 | Evidence | How to collect it |
 |---|---|
 | P95 TTFT, P95 TPOT, tokens/s | Reader JSON and comparison output. Missing token usage remains unavailable. Output throughput is per active reader, not fleet capacity. |
-| Remote hit rate | Divide remote blocks found by blocks requested at L2 on B. Confirm reads at the backend. GPU prefix hits alone cannot prove sharing. |
+| Remote reuse | Check L2 token coverage on B against the control. Confirm reads at the backend. GPU prefix hits alone cannot prove sharing. |
 | Retrieval latency | Capture P95 fetch and restore time from LMCache traces. Compare with cold prefill for the same prefix. |
 | Network utilization | Measure receive-byte deltas on B, subtract background traffic and divide bits per second by link capacity. |
 | Cost per million output tokens | Divide total USD for the window by generated output tokens and multiply by one million. Include GPU hosts, cache, network and allocated operator time. |

@@ -8,6 +8,8 @@ This project tests three ways to reduce repeated work in long-context inference.
 
 **Run this lab on cloud GPU instances.** Use your laptop for file transfer and SSH. In this guide, *local cache* means memory on a cloud GPU worker.
 
+**Cloud choices.** The measured single-GPU run used Tencent Cloud CVM. The routing lab runs on a compatible two-GPU VM. Shared storage can run on either provider. The managed example requires AWS. Use identical hosts within each comparison.
+
 ## Business problem
 
 Adding replicas can shorten queues while spreading related requests across separate GPU caches. Before buying more GPUs, measure how much time the fleet spends processing documents it has already seen. If generating new tokens dominates latency, sharing input prefixes may do little.
@@ -30,7 +32,7 @@ The model still generates each answer. Similar meaning alone does not guarantee 
 
 ![Round-robin routing sends three questions to separate GPUs that each process the same handbook.](docs/before.png)
 
-### After · Cache-aware routing and optional shared storage
+### After · Production reference architecture (illustrative)
 
 ![Enterprise requests pass through a gateway to NVIDIA Dynamo on Amazon EKS. GPU replicas run vLLM with local KV cache and LMCache in host RAM. A shared ElastiCache tier connects the hosts.](docs/architecture.png)
 
@@ -48,7 +50,7 @@ The diagram uses Amazon EKS and ElastiCache as one deployment example. The contr
 | 2 · Routing | Round-robin vs. Dynamo KV-aware routing | Live test included, results pending |
 | 3 · Storage | GPU-local vs. self-managed vs. managed | Two-host procedure included, results pending |
 
-### Single-GPU measurements
+### Experiment 1 · Why cache?
 
 **At 1,024 input tokens, generating 100 tokens took 3.85 seconds with KV cache enabled, down from 33.31 seconds.** That is an 8.65× speedup and an 88.43% reduction in median generation time.
 
@@ -64,7 +66,11 @@ Tencent Cloud · one NVIDIA Tesla T4 (16 GB) · Qwen2.5-3B FP16 · PyTorch / Tra
 
 **What remains to measure?** All three storage configurations already use local KV caching. The two-host experiment measures the *additional* benefit of reusing a prefix across machines. Distributed results are pending. The 8.65× figure applies only to the single-GPU test.
 
-### Three storage configurations, one workload
+### Experiment 2 · Where should requests go?
+
+Hold local prefix caching constant and change only the Dynamo routing policy. Check whether repeated prefixes improve time to first token (TTFT) at comparable throughput. Run unique prefixes as a control.
+
+### Experiment 3 · How do workers share state?
 
 | Run | Where reusable attention keys and values live | Question |
 |---|---|---|
@@ -92,7 +98,7 @@ At $2,000 per GPU per month, removing 16 GPUs saves $32,000. Subtract $15,000 fo
 | **20%** | **12** | **84** | **$17,000** |
 | 30% | 13 | 77 | $31,000 |
 
-**Savings start at 92 GPUs or fewer.** Run `make cost` to reproduce the estimates. Validate throughput under load before resizing.
+**Savings start at 92 GPUs or fewer.** Run `make cost` to reproduce the estimates. Use sustained requests/s per GPU at the same latency target. A short reader test and output tokens/s alone cannot establish fleet capacity.
 
 ## Trade-offs
 
@@ -135,92 +141,103 @@ Use Tencent Cloud CVM with Ubuntu as the example for experiments 1 and 2, or equ
 
 Use an Ubuntu image with a compatible NVIDIA driver. Allow SSH only from your trusted source or bastion. Keep inference, metrics and storage ports private. No cloud resources are created by the scripts.
 
-### 2 · Transfer the release and connect
+### 2 · Connect to the cloud
 
-**On your Mac**, replace the key path and SSH target. Repeat for each cloud instance. Use the ZIP you downloaded.
+SSH to each instance from your laptop using your own key and login.
 
 ```bash
-KEY="$HOME/Downloads/your-key.pem"
-HOST="ubuntu@your-instance-address"
-chmod 600 "$KEY"
-scp -i "$KEY" "$HOME/Downloads/kv-lab-v0.8.4.zip" "$HOST:~/kv-lab.zip"
-ssh -i "$KEY" "$HOST"
+ssh -i /path/to/key.pem ubuntu@YOUR_INSTANCE
 ```
 
-**On each Ubuntu cloud instance**, use a fresh working directory. Run every remaining command in the cloud SSH session. The address 127.0.0.1 refers to the instance you connected to.
+Run all remaining commands on the **cloud instances**. Copy the repository HTTPS URL from GitHub → Code. Use Ubuntu with a working NVIDIA driver and Python 3.10+ (3.12 for the two-host walkthrough).
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y make unzip curl python3 python3-venv
-mkdir -p ~/kv-lab-v0.8.4
-unzip -n ~/kv-lab.zip -d ~/kv-lab-v0.8.4
-cd ~/kv-lab-v0.8.4/llm-inference-optimization-platform
+sudo apt-get install -y git make curl python3 python3-venv
+read -r -p "Repository HTTPS URL: " REPO_URL
+git clone "$REPO_URL" kv-lab
+cd kv-lab
+git rev-parse HEAD
 nvidia-smi
-python3 --version
 make test
 ```
 
-Use Python 3.10 or later for the general tools. Experiment 3 uses Python 3.12 in its setup example. For experiment 1, skip directly to [single GPU](#single-gpu).
-
-### 3 · Start the selected experiment
-
-**One Linux host · NVIDIA Dynamo routing.** Install the NVIDIA driver, [Docker Engine and Compose](https://docs.docker.com/engine/install/), [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), curl and Python 3.10+. Configure Docker for GPU access. The launcher pulls the Dynamo runtime and model.
-
-```bash
-nvidia-smi
-docker compose version
-make install
-make start WORKERS=1
-curl -fsS http://127.0.0.1:8000/v1/models
-make stop
-```
-
-Here `make install` checks prerequisites and pulls the Dynamo image. One GPU checks inference. Use [two GPUs to compare routing policies](docs/deployment.md#compare-routing-policies).
-
-**Two Linux hosts · Distributed KV cache.** [Install vLLM and LMCache on both machines](docs/poc.md#installation), download identical model weights and set the local credentials. Then select a backend.
-
-| Run | Additional setup | Start the engine on each host |
-|---|---|---|
-| A | No cache server | `bash deploy/lmcache/engine.sh gpu` |
-| B | [Mount shared storage and start LMCache](docs/cache.md#self-managed-shared-l2) | `bash deploy/lmcache/engine.sh lmcache` |
-| C | [Connect the managed cache and start LMCache](docs/cache.md#optional-shared-l2-on-aws) | `bash deploy/lmcache/engine.sh lmcache` |
+Alternatively, transfer the release ZIP and extract it into a fresh directory. Run commands from the folder containing Makefile. Use the same revision on both hosts. Each new SSH session needs its own working directory and environment. Loopback addresses refer to that cloud instance.
 
 ## Reproduce the experiments
 
-### Single GPU
+### 1 · Single GPU
+
+```mermaid
+flowchart TD
+  P["Fixed prompt on one cloud VM"] --> A["Transformers · cache off"]
+  P --> B["Transformers · cache on"]
+  A --> C["Median time for 100 output tokens"]
+  B --> C
+```
 
 Use an idle CUDA GPU with room for the model and activations. Stop the serving lab first. Create an isolated environment on the instance with `python3 -m venv .venv-single` and activate it with `source .venv-single/bin/activate`. Install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) for the driver, then run the following.
 
 ```bash
 python3 -m pip install 'transformers>=4.45,<5' safetensors
-make single-gpu
+make gpu-benchmark
 ```
 
-Use `make single-gpu MODEL_ID="$HOME/ai-platform-lab/models/qwen-3b"` for existing weights. The script alternates cache settings, warms each once, times three runs each with CUDA synchronization and prints medians. It recreates the protocol with a new fixed prompt. Model revision, software and hardware can change results.
+Use `make gpu-benchmark MODEL_ID="$HOME/ai-platform-lab/models/qwen-3b"` for existing weights. The script alternates cache settings, warms each once, times three runs each with CUDA synchronization and prints medians. It recreates the protocol with a new fixed prompt. Model revision, software and hardware can change results.
 
 ### 2 · Dynamo routing
 
-On two GPUs after `make install`, compare fresh workers with three repeated document prefixes. Repeat both modes with `make benchmark GROUPS_COUNT=0` for unique documents.
-
-```bash
-make start ROUTER_MODE=round-robin
-make benchmark
-make stop
-make start ROUTER_MODE=kv
-make benchmark
-make stop
+```mermaid
+flowchart TD
+  R["Streaming requests"] --> D["Dynamo frontend · one cloud VM"]
+  D --> A["GPU 0 · vLLM and local KV"]
+  D --> B["GPU 1 · vLLM and local KV"]
+  A -. KV events .-> D
+  B -. KV events .-> D
 ```
 
-[Read the TTFT and worker counter results](docs/deployment.md#compare-routing-policies). The routing test uses a smaller default model than the T4 test. Compare policies within this experiment only.
+Follow the [Docker and NVIDIA prerequisites](docs/deployment.md#before-launch). On one GPU, only run the startup check with `make dynamo-install`, `make dynamo-start WORKERS=1` and `make dynamo-stop`. For the comparison reserve two GPUs on one VM.
+
+```bash
+make dynamo-install
+export RESULTS="results/router-$(date +%s)"
+make dynamo-start ROUTER_MODE=round-robin
+make dynamo-benchmark
+make dynamo-stop
+make dynamo-start ROUTER_MODE=kv
+make dynamo-benchmark
+make dynamo-stop
+make dynamo-compare
+```
+
+Repeat with `export GROUPS_COUNT=0` and a fresh RESULTS directory for unique documents. [Inspect routing metrics](docs/deployment.md#compare-routing-policies). This experiment uses a smaller model than experiment 1 and has no shared storage.
 
 ### 3 · Cross-host reuse
 
-1. [Prepare two GPU hosts and select A, B or C](docs/poc.md). Keep the model, precision, hardware and workload fixed.
-2. Prime 32 fictional handbooks on host A. Ask new questions about those same handbooks on a cold host B. Repeat with unseen documents.
-3. Compare first-token latency, generation speed and backend reads. [Calculate the cost per million output tokens](docs/poc.md#decision-record) before selecting a provider.
+```mermaid
+flowchart TD
+  A["Host A · prime 32 prefixes"] --> L["LMCache A · RAM"]
+  L --> S["Shared filesystem or managed cache"]
+  S --> R["LMCache B · RAM"]
+  R --> B["Host B · ask new questions"]
+```
 
-For A/B only, compare the two reader JSON summaries directly. After all three runs, execute `make compare` on host B. It prints a Markdown table with P95 TTFT and TPOT reductions and output throughput change relative to the GPU-local baseline. Positive percentages indicate improvement. Negative values indicate a regression. Verify remote reads before attributing changes to shared caching.
+The baseline bypasses both LMCache processes. This test calls the engines directly. [Install and start the matching engine on each host](docs/poc.md) **before each row**. The Make targets send traffic to an existing service. They do not select the live backend.
+
+| Configuration | Host A first | Host B after writes finish |
+|---|---|---|
+| GPU only | `make cache-baseline PHASE=prime` | `make cache-baseline PHASE=read` |
+| Shared filesystem | `make cache-shared PHASE=prime` | `make cache-shared PHASE=read` |
+| Managed service | `make cache-managed PHASE=prime` | `make cache-managed PHASE=read` |
+
+Run the baseline plus either or both alternatives. For each row repeat the host B command with `PHASE=control` to test unseen documents. Use a fresh directory per trial. On B, run `make cache-compare` and `make cache-compare PHASE=control`. See [how to verify L2 reads and estimate cost](docs/poc.md#decision-record).
+
+### Reading the results
+
+Both comparisons show P95 TTFT, time per output token (TPOT), output tokens/s and requests/s. Positive changes indicate improvement. Routing divides requests/s between two active GPUs. Storage measures one active reader with the other host idle. Compare within each experiment only. An unknown L2 result cannot establish reuse.
+
+Choose a synthetic profile with `export PROFILE=hr`, `tech`, `chat` or `mixed` before benchmarking. Use the same profile on both hosts and a separate RESULTS directory for each run set. Chat uses a transcript in one prompt. These workloads test prefix locality, not answer quality.
 
 ## Cloud cleanup
 
-Save the results before releasing resources. Run `make stop` for Dynamo or stop the vLLM engine and then the LMCache server for experiment 3. Stopping a process leaves the cloud instance running. Release dedicated lab instances, storage and cache resources you no longer need. Keep shared infrastructure intact.
+Save the results before releasing resources. Run `make dynamo-stop` for Dynamo or stop the vLLM engine and then the LMCache server for experiment 3. Stopping a process leaves the cloud instance running. Release dedicated lab instances, storage and cache resources you no longer need. Keep shared infrastructure intact.

@@ -18,7 +18,7 @@ def percentile(values, p):
     return values[math.ceil(p * len(values) / 100) - 1] if values else None
 
 
-WORKLOAD = "employee-handbook-v1"
+WORKLOAD = "enterprise-v2"
 QUESTIONS = (
     "How many vacation days do I get?",
     "How do I request sick leave?",
@@ -26,15 +26,27 @@ QUESTIONS = (
 )
 
 
-def workload(index, groups, lines, seed):
+def workload(index, groups, lines, seed, profile="hr"):
     """Give related questions an identical fictional handbook prefix."""
     group = index % groups if groups else index
+    if profile == "mixed":
+        profile = ("hr", "tech", "chat")[group % 3]
+    variant = (seed * 31 + group) % 997
+    ticket = f"Ticket {index}. "
+    if profile == "tech":
+        return (f"Service {seed}/{group} runbook.\n" + "".join(
+            f"Shard {i}: retry after {1+(variant+i)%29} seconds, then page team {(i+variant)%17}.\n"
+            for i in range(lines)) + ticket + f"When should shard {index % lines} retry?")
+    if profile == "chat":
+        return (f"Conversation {seed}/{group}.\n" + "".join(
+            f"User: Order {i}? Assistant: Delivery in {(variant+i)%8+1} days.\n"
+            for i in range(lines)) + ticket + f"User: Confirm delivery for order {index % lines}.")
     policy = f"Handbook {seed}/{group}. Fictional employee benefits.\n" + "".join(
-        f"Team {i}: 15 vacation days a year, sick leave via the HR portal, "
-        "and 12 weeks of parental leave.\n"
+        f"Team {i}: {12+(variant+i)%12} vacation days a year, sick leave via portal {(variant+i)%5}, "
+        f"and {8+(variant+i)%9} weeks of parental leave.\n"
         for i in range(lines)
     )
-    return policy + f"Ticket {index}. For team {index % lines}: {QUESTIONS[index % len(QUESTIONS)]}"
+    return policy + ticket + f"For team {index % lines}: {QUESTIONS[index % len(QUESTIONS)]}"
 
 
 def parse_sse(stream, start, clock=time.perf_counter):
@@ -91,7 +103,7 @@ def measure(args, index, key):
     body = json.dumps(dict(model=args.model, temperature=0, stream=True,
                            stream_options={"include_usage": True}, max_tokens=args.max_tokens,
                            messages=[dict(role="user", content=workload(
-                               index, args.groups, args.lines, args.seed))]))
+                               index, args.groups, args.lines, args.seed, args.profile))]))
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
@@ -136,7 +148,7 @@ def run(args, key):
         rows = list(pool.map(lambda i: measure(args, i, key), range(args.offset, args.offset + args.requests)))
         duration = time.perf_counter() - start
     return {"schema": 3, "workload": WORKLOAD, "started": started,
-            "config": {k: v for k, v in vars(args).items() if k not in ("url", "out", "key_env")},
+            "config": {k: v for k, v in vars(args).items() if k not in ("url", "out", "key_env", "l2_metrics", "hourly_usd")},
             "summary": summarize(rows, duration), "samples": rows}
 
 
@@ -150,6 +162,9 @@ def options(argv=None):
     p.add_argument("--timeout", type=float, default=90, help="Socket timeout in seconds")
     p.add_argument("--offset", type=int, default=0, help="First ticket number")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--profile", choices=["hr", "tech", "chat", "mixed"], default="hr")
+    p.add_argument("--l2-metrics", action="store_true")
+    p.add_argument("--hourly-usd", type=float)
     p.add_argument("--groups", type=int, default=4, help="Number of prefixes, 0 for unique")
     p.add_argument("--lines", type=int, default=64, help="Policy rows per prompt")
     p.add_argument("--max-tokens", type=int, default=64)
@@ -163,7 +178,7 @@ def options(argv=None):
         p.error(str(e))
     if not 1 <= a.concurrency <= min(a.requests, 128) or min(a.groups, a.warmup) < 0:
         p.error("require 1 <= concurrency <= min(requests, 128), groups and warmup >= 0")
-    for n in (a.max_tokens, a.lines, a.timeout):
+    for n in (a.max_tokens, a.lines, a.timeout, a.hourly_usd):
         if n is not None and (n <= 0 or not math.isfinite(n)):
             p.error("lengths and timeout must be positive finite numbers")
     return a
@@ -182,10 +197,25 @@ def main():
     if args.out.exists():
         raise SystemExit("Choose a new --out file to preserve the previous experiment.")
     key = os.getenv(args.key_env)
+    from lab import evidence
+    if args.l2_metrics:
+        before = evidence.snapshot()
+    rx = evidence.network_rx()
     try:
         result = run(args, key)
     except RuntimeError as e:
         raise SystemExit(str(e)) from None
+    end_rx = evidence.network_rx()
+    if rx is not None and end_rx is not None and end_rx >= rx:
+        result["summary"]["interface_rx_mib"] = (end_rx - rx) / 2**20
+    if args.l2_metrics:
+        time.sleep(1)
+        result["l2"] = evidence.delta(before, evidence.snapshot())
+        print("LMCache L2 evidence:", result["l2"])
+    rate = result["summary"]["output_tok_s"]
+    if args.hourly_usd and rate:
+        result["hourly_usd"] = args.hourly_usd
+        result["summary"]["usd_per_million"] = args.hourly_usd * 1e6 / (3600 * rate)
     save(result, args.out)
     return int(bool(result["summary"]["errors"]))
 
