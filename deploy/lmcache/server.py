@@ -30,14 +30,20 @@ def arguments(mode):
             "--l1-size-gb", "4", "--no-l1-use-lazy", "--eviction-policy", "LRU",
             "--chunk-size", "256", "--hash-algorithm", "sha256_cbor",
             "--supported-transfer-mode", "auto", "--api-key-file", required("LMCACHE_API_KEY_FILE")]
-    if mode == "elasticache":
+    if mode == "shared":
+        path = Path(required("CACHE_DIR"))
+        if not path.is_absolute() or not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+            raise ValueError("CACHE_DIR must be an existing writable absolute directory")
+        args.extend(["--l2-adapter", json.dumps(dict(type="fs", base_path=str(path),
+                                                     use_odirect=False, checksum="crc32"))])
+    elif mode == "elasticache":
         args.extend(["--l2-adapter", json.dumps(adapter())])
     return args
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--backend", choices=["local", "elasticache"], default="local")
+    p.add_argument("--backend", choices=["local", "shared", "elasticache"], default="local")
     p.add_argument("--start", action="store_true", help="Without this flag, only check settings")
     args = p.parse_args()
     try:

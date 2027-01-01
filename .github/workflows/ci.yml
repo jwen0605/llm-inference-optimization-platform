@@ -11,6 +11,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 -m unittest discover -v
-      - run: bash -n dynamo.sh && bash -n deploy/lmcache/engine.sh
+      - run: bash -n trial.sh && bash -n dynamo.sh && bash -n deploy/lmcache/engine.sh
       - run: docker compose -f deploy/dynamo/compose.yaml config --quiet
       - run: WORKERS=1 ROUTER_MODE=round-robin docker compose -f deploy/dynamo/compose.yaml config --quiet

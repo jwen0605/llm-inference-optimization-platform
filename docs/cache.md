@@ -23,7 +23,7 @@ Choose one path based on who should operate the cache and where your GPUs run.
 | Alibaba Cloud | [PAI FlashKV](https://www.alibabacloud.com/help/en/pai/inferx-kv-cache) | PAI provides a dedicated service for supported deployments. |
 | Azure, other clouds or on-premises | LMCache + [Mooncake Store](https://docs.lmcache.ai/kv_cache/mooncake.html) | You deploy and operate the distributed cache. |
 
-Only AWS has an optional cloud adapter example in this repository. The other rows are design alternatives. FlexKV and FlashKV change the integration above the storage layer too. A generic Redis or Valkey endpoint alone cannot enable cross-worker KV reuse.
+This repository includes launch examples for a self-managed shared filesystem and AWS. The other rows are design alternatives. FlexKV and FlashKV change the integration above the storage layer too. A generic Redis or Valkey endpoint alone cannot enable cross-worker KV reuse.
 
 ## Local host memory
 
@@ -56,6 +56,17 @@ bash deploy/lmcache/engine.sh
 
 In a third shell with the same VLLM_API_KEY run `python3 -m lab.bench --groups 1 --lines 32 --out results/local.json`. Verify the engine loads the MP connector. The connector requests recomputation if a KV load fails. A successful response alone gives no evidence of a cache hit. Stop the engine first. Before shutting down the server, wait for outstanding L2 writes to drain and follow the AWS shutdown procedure linked below.
 
+## Self-managed shared L2
+
+Mount the same private, writable filesystem on both hosts. Have the storage administrator create a new, empty, access-controlled directory per trial. Confirm visibility from both hosts and check available space. Never use a local directory with the same name on two separate machines. Install aiofiles and check the [LMCache filesystem adapter](https://docs.lmcache.ai/mp/l2_storage/fs.html) against your installed release. The example uses buffered I/O and CRC32. Verify cross-client visibility after completed writes before using this backend. Operators own capacity, cleanup, availability and access control.
+
+```bash
+export CACHE_DIR=/mnt/shared/handbook-trial-01
+findmnt -T "$CACHE_DIR"
+python3 deploy/lmcache/server.py --backend shared
+python3 deploy/lmcache/server.py --backend shared --start
+```
+
 ## Optional shared L2 on AWS
 
 The example targets the **distributed KV caching** feature of node-based ElastiCache for Valkey 9.1+ on cache.i8ge.48xlarge using the large-object module. This is a specialized infrastructure choice. Confirm regional availability, price and supported configuration with AWS before planning a PoC. A generic Redis endpoint or a serverless cache does not satisfy this profile.
@@ -77,20 +88,3 @@ python3 deploy/lmcache/server.py --backend elasticache
 This command validates the shape of the settings offline. On a reviewed AWS environment only, add `--start` to fetch the secret and run LMCache. The adapter has a 1,800 second per-key TTL. Capacity pressure may evict keys earlier. Restart the engine using the same connector. Rotation requires the server to refresh credentials by restarting. Restrict process inspection and logs to trusted operators.
 
 **Prove remote reuse.** Send a long shared prefix on host A and allow asynchronous writes to complete. Send the same prefix with a changed suffix on a cold host B, using identical model, dtype, parallelism, chunk size, hashing and namespace. Check LMCache retrieval metrics, ElastiCache read traffic and P95 TTFT. Use a new namespace for a negative control. Separate host-memory hits from L2 hits. Stop if transfer and queue time outweigh prefill savings.
-
-### Cold-host test
-
-Run this once on A, wait for the shared write, then run it on a fresh B with the same namespace. The ticket and question follow the shared prefix. Run from the repo root with VLLM_API_KEY exported.
-
-```bash
-TICKET=0 python3 - <<'PY'
-import os
-from lab import bench
-args = bench.options(["--groups", "1", "--lines", "32", "--seed", "42"])
-result = bench.measure(args, int(os.environ["TICKET"]), os.environ["VLLM_API_KEY"])
-print(result)
-raise SystemExit(int("error" in result))
-PY
-```
-
-For B, set `TICKET=1` in the command above. Repeat on a fresh B with a new namespace for the control. Recreate both the engine and local cache server between cold trials. A single timing is a smoke check. Collect independent cold trials before reporting percentiles.

@@ -133,7 +133,7 @@ def run(args, key):
     started = datetime.now(timezone.utc).isoformat()
     with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         start = time.perf_counter()
-        rows = list(pool.map(lambda i: measure(args, i, key), range(args.requests)))
+        rows = list(pool.map(lambda i: measure(args, i, key), range(args.offset, args.offset + args.requests)))
         duration = time.perf_counter() - start
     return {"schema": 3, "workload": WORKLOAD, "started": started,
             "config": {k: v for k, v in vars(args).items() if k not in ("url", "out", "key_env")},
@@ -148,6 +148,7 @@ def options(argv=None):
     p.add_argument("--label", default="baseline")
     p.add_argument("--out", type=Path, default=Path("results/baseline.json"))
     p.add_argument("--timeout", type=float, default=90, help="Socket timeout in seconds")
+    p.add_argument("--offset", type=int, default=0, help="First ticket number")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--groups", type=int, default=4, help="Number of prefixes, 0 for unique")
     p.add_argument("--lines", type=int, default=64, help="Policy rows per prompt")
