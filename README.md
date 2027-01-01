@@ -6,6 +6,8 @@ This project tests three ways to reduce repeated work in long-context inference.
 
 [Measured results](#benchmark-results) · [Cost calculator](#cost-and-break-even) · [Quick start](#installation-and-quick-start) · [Experiments](#reproduce-the-experiments)
 
+**Run this lab on cloud GPU instances.** Use your laptop for file transfer and SSH. In this guide, *local cache* means memory on a cloud GPU worker.
+
 ## Business problem
 
 Adding replicas can shorten queues while spreading related requests across separate GPU caches. Before buying more GPUs, measure how much time the fleet spends processing documents it has already seen. If generating new tokens dominates latency, sharing input prefixes may do little.
@@ -74,14 +76,21 @@ LMCache runs on both hosts in B and C. Only the shared storage changes. Local RA
 
 ## Cost and break-even
 
-**Illustrative scenario** · 100 GPUs at $2,000 each per month, plus $15,000 per month for shared caching and networking if enabled. Assume the same traffic and P95 latency target.
+**Throughput per GPU** is how many requests one GPU can complete each second while meeting the same latency target. If fetching cached handbook blocks is faster than processing the text again, the GPU can spend the saved time serving more requests.
 
-| Throughput gain per GPU | GPUs needed | Net savings per month |
-|---:|---:|---:|
-| 0% | 100 | −$15,000 |
-| 10% | 91 | $3,000 |
-| 20% | 84 | $17,000 |
-| 30% | 77 | $31,000 |
+**Example · 1,000 requests per second.** These are estimates for the same workload and P95 latency target.
+
+- **Local cache only:** 100 GPUs × 10 requests/s = 1,000 requests/s.
+- **With shared caching:** A hypothetical 20% gain raises each GPU from 10 to 12 requests/s. Divide 1,000 by 12 and round up to **84 GPUs**, enough for 1,008 requests/s.
+
+At $2,000 per GPU per month, removing 16 GPUs saves $32,000. Subtract $15,000 for shared caching and networking to get **$17,000 in net monthly savings**.
+
+| Gain per GPU | Requests/s per GPU | GPUs needed | Net savings per month |
+|---:|---:|---:|---:|
+| 0% | 10 | 100 | −$15,000 |
+| 10% | 11 | 91 | $3,000 |
+| **20%** | **12** | **84** | **$17,000** |
+| 30% | 13 | 77 | $31,000 |
 
 **Savings start at 92 GPUs or fewer.** Run `make cost` to reproduce the estimates. Validate throughput under load before resizing.
 
@@ -114,7 +123,46 @@ LMCache runs on both hosts in B and C. Only the shared storage changes. Local RA
 
 ## Installation and quick start
 
-Download or clone the repository and open its root directory. Use GNU Make and Python 3.10+. On a laptop, run `make test` and `make cost` without a GPU.
+### 1 · Choose the cloud setup
+
+Use Tencent Cloud CVM with Ubuntu as the example for experiments 1 and 2, or equivalent GPU instances on another provider. Provision only the resources for the experiment you want.
+
+| Experiment | Cloud resources |
+|---|---|
+| 1 · Generation | One GPU instance with one NVIDIA GPU. The historical run used a Tesla T4. |
+| 2 · Dynamo routing | One instance with two supported GPUs. One GPU is sufficient for a smoke test. Check [runtime compatibility](docs/deployment.md#before-launch) before renting. |
+| 3 · Cross-host reuse | Two matching GPU instances in one private network, one GPU each. For the full A/B/C comparison, run all three on the same EC2 pair near the ElastiCache cluster. On CVM, compare A and B with private shared storage. |
+
+Use an Ubuntu image with a compatible NVIDIA driver. Allow SSH only from your trusted source or bastion. Keep inference, metrics and storage ports private. No cloud resources are created by the scripts.
+
+### 2 · Transfer the release and connect
+
+**On your Mac**, replace the key path and SSH target. Repeat for each cloud instance. Use the ZIP you downloaded.
+
+```bash
+KEY="$HOME/Downloads/your-key.pem"
+HOST="ubuntu@your-instance-address"
+chmod 600 "$KEY"
+scp -i "$KEY" "$HOME/Downloads/kv-lab-v0.8.4.zip" "$HOST:~/kv-lab.zip"
+ssh -i "$KEY" "$HOST"
+```
+
+**On each Ubuntu cloud instance**, use a fresh working directory. Run every remaining command in the cloud SSH session. The address 127.0.0.1 refers to the instance you connected to.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y make unzip curl python3 python3-venv
+mkdir -p ~/kv-lab-v0.8.4
+unzip -n ~/kv-lab.zip -d ~/kv-lab-v0.8.4
+cd ~/kv-lab-v0.8.4/llm-inference-optimization-platform
+nvidia-smi
+python3 --version
+make test
+```
+
+Use Python 3.10 or later for the general tools. Experiment 3 uses Python 3.12 in its setup example. For experiment 1, skip directly to [single GPU](#single-gpu).
+
+### 3 · Start the selected experiment
 
 **One Linux host · NVIDIA Dynamo routing.** Install the NVIDIA driver, [Docker Engine and Compose](https://docs.docker.com/engine/install/), [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), curl and Python 3.10+. Configure Docker for GPU access. The launcher pulls the Dynamo runtime and model.
 
@@ -139,16 +187,16 @@ Here `make install` checks prerequisites and pulls the Dynamo image. One GPU che
 
 ## Reproduce the experiments
 
-### 1 · Single GPU
+### Single GPU
 
-Use an idle CUDA GPU with room for the model and activations. Stop the serving lab first. In a separate Python virtual environment with [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) installed, run the following.
+Use an idle CUDA GPU with room for the model and activations. Stop the serving lab first. Create an isolated environment on the instance with `python3 -m venv .venv-single` and activate it with `source .venv-single/bin/activate`. Install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) for the driver, then run the following.
 
 ```bash
 python3 -m pip install 'transformers>=4.45,<5' safetensors
-make local
+make single-gpu
 ```
 
-Use `make local MODEL_ID="$HOME/ai-platform-lab/models/qwen-3b"` for existing weights. The script alternates cache settings, warms each once, times three runs each with CUDA synchronization and prints medians. It recreates the protocol with a new fixed prompt. Model revision, software and hardware can change results.
+Use `make single-gpu MODEL_ID="$HOME/ai-platform-lab/models/qwen-3b"` for existing weights. The script alternates cache settings, warms each once, times three runs each with CUDA synchronization and prints medians. It recreates the protocol with a new fixed prompt. Model revision, software and hardware can change results.
 
 ### 2 · Dynamo routing
 
@@ -171,4 +219,8 @@ make stop
 2. Prime 32 fictional handbooks on host A. Ask new questions about those same handbooks on a cold host B. Repeat with unseen documents.
 3. Compare first-token latency, generation speed and backend reads. [Calculate the cost per million output tokens](docs/poc.md#decision-record) before selecting a provider.
 
-After all three runs, execute `make compare` on host B. It prints a Markdown table with P95 TTFT and TPOT reductions and output throughput change relative to the GPU-local baseline. Positive percentages indicate improvement. Negative values indicate a regression. Verify remote reads before attributing changes to shared caching.
+For A/B only, compare the two reader JSON summaries directly. After all three runs, execute `make compare` on host B. It prints a Markdown table with P95 TTFT and TPOT reductions and output throughput change relative to the GPU-local baseline. Positive percentages indicate improvement. Negative values indicate a regression. Verify remote reads before attributing changes to shared caching.
+
+## Cloud cleanup
+
+Save the results before releasing resources. Run `make stop` for Dynamo or stop the vLLM engine and then the LMCache server for experiment 3. Stopping a process leaves the cloud instance running. Release dedicated lab instances, storage and cache resources you no longer need. Keep shared infrastructure intact.

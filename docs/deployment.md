@@ -1,5 +1,7 @@
 # NVIDIA Dynamo
 
+Start with the [cloud setup](../README.md#installation-and-quick-start). Run these commands on the cloud instances over SSH.
+
 This is an isolated, single-host lab. The official Dynamo 1.8.0 vLLM runtime contains its own Python and CUDA stack. No upstream source checkout, local vLLM installation or cloud account is required.
 
 ### Before launch

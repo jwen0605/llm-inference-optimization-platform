@@ -1,5 +1,7 @@
 # Two-host proof of concept
 
+Start with the [cloud setup](../README.md#installation-and-quick-start). Run these commands on the cloud instances over SSH.
+
 **Scenario** — An employee asks about vacation on host A. Another asks about sick leave on host B. The identical token prefix contains a handbook. The final question differs. Reusing the prefix avoids some prefill work without reusing an answer. Similar meaning alone does not qualify.
 
 ## Installation

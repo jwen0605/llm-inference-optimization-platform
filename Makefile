@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install start benchmark compare cost stop test local
+.PHONY: help install start benchmark compare cost stop test single-gpu
 WORKERS ?= 2
 ROUTER_MODE ?= kv
 GROUPS_COUNT ?= 3
@@ -8,7 +8,7 @@ COST_ARGS ?= --sensitivity
 MODEL_ID ?= Qwen/Qwen2.5-3B-Instruct
 
 help:
-	@echo 'Dynamo: install start benchmark stop | Single GPU: local | Two hosts: compare | Offline: cost test'
+	@echo 'Dynamo: install start benchmark stop | Single GPU: single-gpu | Two hosts: compare | Offline: cost test'
 
 install:
 	@command -v curl >/dev/null
@@ -25,7 +25,7 @@ benchmark:
 stop:
 	bash dynamo.sh down
 
-local:
+single-gpu:
 	python3 -m lab.local --model "$(MODEL_ID)"
 
 compare:
