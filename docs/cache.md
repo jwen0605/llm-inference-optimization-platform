@@ -13,7 +13,7 @@ KV reuse depends on compatible token prefixes and model state. Similar meaning a
 
 ## Distributed KV cache options
 
-The [reference architecture](architecture.png) uses AWS. Choose one path based on who should operate the cache and where your GPUs run.
+Choose one path based on who should operate the cache and where your GPUs run.
 
 | Environment | Example stack | Who operates the cache? |
 |---|---|---|
@@ -27,7 +27,7 @@ Only AWS has an optional cloud adapter example in this repository. The other row
 
 ## Local host memory
 
-Use a **new environment** on a supported Linux GPU machine. Preserve the historical vLLM 0.8.5.post1 environment. Select a matched CUDA, PyTorch, vLLM and LMCache build using the [installation guide](https://docs.lmcache.ai/getting_started/installation.html) and [compatibility matrix](https://docs.lmcache.ai/getting_started/compatibility.html). The external MP connector requires vLLM 0.20.0 or newer. The AWS path below follows its documented LMCache 0.5.8rc1 or newer requirement. These are lower bounds, not a tested package lock. Verify the installed server supports the flags in [server.py](../deploy/lmcache/server.py) and use the same LMCache release across participating hosts.
+Use a **new environment** on a supported Linux GPU machine. Select a matched CUDA, PyTorch, vLLM and LMCache build using the [installation guide](https://docs.lmcache.ai/getting_started/installation.html) and [compatibility matrix](https://docs.lmcache.ai/getting_started/compatibility.html). The external MP connector requires vLLM 0.20.0 or newer. The AWS path below follows its documented LMCache 0.5.8rc1 or newer requirement. These are lower bounds, not a tested package lock. Verify the installed server supports the flags in [server.py](../deploy/lmcache/server.py) and use the same LMCache release across participating hosts.
 
 ```bash
 python3 -m pip check
@@ -54,7 +54,7 @@ export MODEL_DIR="$HOME/ai-platform-lab/models/qwen-3b"
 bash deploy/lmcache/engine.sh
 ```
 
-Use a third shell with the same vLLM credential to run the benchmark. Verify the engine loads the MP connector. The connector requests recomputation if a KV load fails. A successful response alone gives no evidence of a cache hit. Stop the engine first. Before shutting down the server, wait for outstanding L2 writes to drain and follow the AWS shutdown procedure linked below.
+In a third shell with the same VLLM_API_KEY run `python3 -m lab.bench --groups 1 --lines 32 --out results/local.json`. Verify the engine loads the MP connector. The connector requests recomputation if a KV load fails. A successful response alone gives no evidence of a cache hit. Stop the engine first. Before shutting down the server, wait for outstanding L2 writes to drain and follow the AWS shutdown procedure linked below.
 
 ## Optional shared L2 on AWS
 
@@ -78,13 +78,19 @@ This command validates the shape of the settings offline. On a reviewed AWS envi
 
 **Prove remote reuse.** Send a long shared prefix on host A and allow asynchronous writes to complete. Send the same prefix with a changed suffix on a cold host B, using identical model, dtype, parallelism, chunk size, hashing and namespace. Check LMCache retrieval metrics, ElastiCache read traffic and P95 TTFT. Use a new namespace for a negative control. Separate host-memory hits from L2 hits. Stop if transfer and queue time outweigh prefill savings.
 
-## Terraform scope
+### Cold-host test
 
-[The module](../deploy/terraform/main.tf) uses an existing GPU role, secret ARN and two existing security groups. A non-null `integration` adds an inline role policy and one ingress rule. It never creates the cache, secret, cluster, instances or VPC. With no input, it manages zero resources. Run in a dedicated state. Clearing a previously configured input would remove managed access on apply.
+Run this once on A, wait for the shared write, then run it on a fresh B with the same namespace. The ticket and question follow the shared prefix. Run from the repo root with VLLM_API_KEY exported.
 
 ```bash
-terraform -chdir=deploy/terraform init -backend=false
-terraform -chdir=deploy/terraform validate
+TICKET=0 python3 - <<'PY'
+import os
+from lab import bench
+args = bench.options(["--groups", "1", "--lines", "32", "--seed", "42"])
+result = bench.measure(args, int(os.environ["TICKET"]), os.environ["VLLM_API_KEY"])
+print(result)
+raise SystemExit(int("error" in result))
+PY
 ```
 
-For a reviewed plan, supply an ignored tfvars file with an `integration` object containing `gpu_role_name`, `secret_arn`, `gpu_sg_id` and `cache_sg_id`. Use AWS_REGION and a role in the intended account. Check existing rules, egress and KMS separately. Avoid mixing standalone rules with inline rules on the same group. The lab and CI never run apply.
+For B, set `TICKET=1` in the command above. Repeat on a fresh B with a new namespace for the control. Recreate both the engine and local cache server between cold trials. A single timing is a smoke check. Collect independent cold trials before reporting percentiles.

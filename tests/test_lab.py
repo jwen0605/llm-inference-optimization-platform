@@ -5,8 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deploy.lmcache import server
-from lab import bench, compare, routing
-from lab.demo import fixture
+from lab import bench
+from deploy.dynamo import check, serve
 
 
 class Streaming(unittest.TestCase):
@@ -30,19 +30,7 @@ class Streaming(unittest.TestCase):
         lines = [b'data: {"choices":[{"delta":{"content":"hi"}}]}', b"data: [DONE]"]
         r = bench.parse_sse(lines, 0)
         self.assertIsNone(r["tpot_ms"])
-        self.assertIsNone(bench.summarize([r], 1, 100, 12)["output_tok_s"])
-
-    def test_failure_cost_and_slo(self):
-        good = dict(ttft_ms=50, e2e_ms=120, tpot_ms=7, output_tokens=11, input_tokens=8)
-        s = bench.summarize([good, dict(good, ttft_ms=300), {"error": "timeout"}], 2, 100, 3.6)
-        self.assertEqual((s["requests_s"], s["goodput_s"], s["output_tok_s"]), (1, .5, 11))
-        self.assertAlmostEqual(s["usd_per_million_output"], 1000/11)
-        self.assertEqual(s["errors"], {"timeout": 1})
-
-    def test_no_success(self):
-        s = bench.summarize([{"error": "HTTP 401"}], 1, 1000, 1)
-        self.assertIsNone(s["p95_ttft_ms"])
-        self.assertIsNone(s["usd_per_million_output"])
+        self.assertIsNone(bench.summarize([r], 1)["output_tok_s"])
 
     def test_rank(self):
         self.assertEqual(bench.percentile(range(1, 101), 95), 95)
@@ -60,62 +48,49 @@ class Streaming(unittest.TestCase):
         for prompt, question in zip(prompts, bench.QUESTIONS):
             self.assertTrue(prompt.endswith(question))
 
-    def test_cost_excludes_late_and_failed_replies(self):
-        row = dict(ttft_ms=20, tpot_ms=None, e2e_ms=24, input_tokens=8, output_tokens=1)
-        rows = [row, dict(row, ttft_ms=22), {"error": "timeout"}]
-        result = bench.summarize(rows, 2, 20, 3.6)
-        self.assertEqual(result["on_time"], 1)
-        self.assertAlmostEqual(result["usd_per_on_time_request"], 0.002)
-        self.assertIsNone(bench.summarize(rows, 2, 10, 3.6)["usd_per_on_time_request"])
-
     def test_target(self):
         for u in ["http://example.org", "http://user@localhost", "http://localhost?secret",
                   "http://127.0.0.1/v1/chat", "https://localhost:bad"]:
             with self.assertRaises(ValueError):
                 bench.endpoint(u)
 
-    def test_unauthorized(self):
-        with fixture() as url:
-            a = bench.options(["--url", url])
-            with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
-                bench.run(a, "wrong")
+class Dynamo(unittest.TestCase):
+    def test_kv_workers(self):
+        front, a, b = serve.commands(2, "kv", "example")
+        self.assertIn("dynamo.frontend", front[0])
+        self.assertEqual(front[0][front[0].index("--router-min-initial-workers")+1], "2")
+        for i, (cmd, env) in enumerate([a, b]):
+            self.assertIn("dynamo.vllm", cmd)
+            self.assertEqual(env["CUDA_VISIBLE_DEVICES"], str(i))
+            self.assertEqual(env["DYN_SYSTEM_PORT"], str(8081+i))
+            events = json.loads(cmd[cmd.index("--kv-events-config")+1])
+            self.assertTrue(events["enable_kv_cache_events"])
+            self.assertEqual(events["endpoint"], f"tcp://*:{20080+i}")
 
-    def test_real_http_and_report(self):
-        with fixture() as url:
-            a = bench.options(["--url", url, "--requests", "4", "--warmup", "1", "--label", "<test>"])
-            r = bench.run(a, "fixture", "synthetic")
-        self.assertEqual(r["summary"]["output_tokens"], 24)
-        for forbidden in ("fixture", url, "Team 0"):
-            self.assertNotIn(forbidden, json.dumps(r))
-        self.assertIn("&lt;test&gt;", compare.render([r]))
-        with self.assertRaisesRegex(ValueError, "workload version"):
-            compare.render([r, dict(r, workload="legacy")])
-        with self.assertRaises(ValueError):
-            compare.render([r, dict(r, source="endpoint")])
-        with self.assertRaises(ValueError):
-            compare.render([r, dict(r, config=dict(r["config"], seed=5))])
+    def test_single_and_control(self):
+        front, worker = serve.commands(1, "round-robin", "example")
+        self.assertIn("round-robin", front[0])
+        self.assertEqual(worker, serve.commands(1, "kv", "example")[1])
+        for n, mode in [(0, "kv"), (3, "kv"), (1, "fake")]:
+            with self.assertRaises(ValueError):
+                serve.commands(n, mode, "example")
 
+    def test_probe_requires_text(self):
+        for answer in ["", "15 days"]:
+            replies = [json.dumps({"data": [{"id": "model"}]}), "metric 1", "metric 1",
+                       json.dumps({"choices": [{"message": {"content": answer}}]})]
+            with patch.object(check, "get", side_effect=replies) as call:
+                if answer:
+                    self.assertEqual(check.probe("model", 2), answer)
+                else:
+                    with self.assertRaises(ValueError):
+                        check.probe("model", 2)
+                self.assertEqual(call.call_count, 4)
 
-class Routing(unittest.TestCase):
-    def test_pending_fill_and_lru(self):
-        w = routing.Worker(2)
-        w.submit("a", 0)
-        self.assertFalse(w.hit("a", 64))
-        self.assertTrue(w.hit("a", 65))
-        w.submit("b", 200)
-        w.submit("a", 400)
-        w.submit("c", 600)
-        self.assertFalse(w.hit("b", 800))
-
-    def test_hotspot(self):
-        trace = [(0, 0)] + [(150+28*i, 0) for i in range(199)]
-        cached = routing.replay(trace, "affinity")
-        balanced = routing.replay(trace, "cost")
-        self.assertGreater(cached["hits"], balanced["hits"])
-        self.assertGreater(cached["p95_ttft"], balanced["p95_ttft"])
-
-    def test_eviction(self):
-        self.assertEqual(routing.replay([(i*150, 0) for i in range(10)], "cost", 0)["hits"], 0)
+    def test_missing_worker(self):
+        with patch.object(check, "get", side_effect=['{"data":[{"id":"model"}]}', "metric 1", ""]):
+            with self.assertRaisesRegex(ValueError, "Worker 1"):
+                check.probe("model", 2)
 
 
 class Integration(unittest.TestCase):

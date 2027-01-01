@@ -108,18 +108,15 @@ def measure(args, index, key):
         conn.close()
 
 
-def summarize(rows, duration, slo, hourly):
+def summarize(rows, duration):
     ok = [r for r in rows if "error" not in r]
     tokens = [r["output_tokens"] for r in ok]
     total = sum(tokens) if tokens and None not in tokens else None
-    on_time = sum(r["ttft_ms"] <= slo for r in ok)
     info = dict(requests=len(rows), completed=len(ok), seconds=duration,
                 errors=dict(Counter(r["error"] for r in rows if "error" in r)),
                 requests_s=len(ok)/duration,
-                on_time=on_time, goodput_s=on_time/duration,
-                usd_per_on_time_request=hourly*duration/3600/on_time if on_time and hourly else None,
                 output_tokens=total, output_tok_s=total/duration if total else None,
-                usd_per_million_output=hourly*duration/3600*1e6/total if total and hourly else None)
+                )
     for metric in ("ttft_ms", "e2e_ms", "tpot_ms", "input_tokens", "output_tokens"):
         samples = [r[metric] for r in ok if r[metric] is not None]
         info[metric + "_samples"] = len(samples)
@@ -128,7 +125,7 @@ def summarize(rows, duration, slo, hourly):
     return info
 
 
-def run(args, key, source="endpoint"):
+def run(args, key):
     for i in range(-args.warmup, 0):
         result = measure(args, i, key)
         if "error" in result:
@@ -138,9 +135,9 @@ def run(args, key, source="endpoint"):
         start = time.perf_counter()
         rows = list(pool.map(lambda i: measure(args, i, key), range(args.requests)))
         duration = time.perf_counter() - start
-    return {"schema": 2, "workload": WORKLOAD, "source": source, "started": started,
+    return {"schema": 3, "workload": WORKLOAD, "started": started,
             "config": {k: v for k, v in vars(args).items() if k not in ("url", "out", "key_env")},
-            "summary": summarize(rows, duration, args.slo_ms, args.hourly_usd), "samples": rows}
+            "summary": summarize(rows, duration), "samples": rows}
 
 
 def options(argv=None):
@@ -150,8 +147,6 @@ def options(argv=None):
     p.add_argument("--model", default="qwen-3b")
     p.add_argument("--label", default="baseline")
     p.add_argument("--out", type=Path, default=Path("results/baseline.json"))
-    p.add_argument("--hourly-usd", type=float, help="Total hourly cost of this configuration")
-    p.add_argument("--slo-ms", type=float, default=1000, help="TTFT target")
     p.add_argument("--timeout", type=float, default=90, help="Socket timeout in seconds")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--groups", type=int, default=4, help="Number of prefixes, 0 for unique")
@@ -167,9 +162,9 @@ def options(argv=None):
         p.error(str(e))
     if not 1 <= a.concurrency <= min(a.requests, 128) or min(a.groups, a.warmup) < 0:
         p.error("require 1 <= concurrency <= min(requests, 128), groups and warmup >= 0")
-    for n in (a.max_tokens, a.lines, a.timeout, a.slo_ms, a.hourly_usd):
+    for n in (a.max_tokens, a.lines, a.timeout):
         if n is not None and (n <= 0 or not math.isfinite(n)):
-            p.error("lengths, deadlines and price must be positive finite numbers")
+            p.error("lengths and timeout must be positive finite numbers")
     return a
 
 

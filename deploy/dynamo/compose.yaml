@@ -10,22 +10,24 @@ services:
       - "127.0.0.1:8082:8082"
     environment:
       PYTHONHASHSEED: "0"
-      DYN_HTTP_PORT: "8000"
-      DYN_SYSTEM_PORT1: "8081"
-      DYN_SYSTEM_PORT2: "8082"
+      WORKERS: "${WORKERS:-2}"
+      ROUTER_MODE: "${ROUTER_MODE:-kv}"
+      MODEL: "${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}"
       HF_HOME: /tmp/hf
     volumes:
       - type: bind
-        source: ${DYNAMO_SRC:?Set DYNAMO_SRC to an absolute Dynamo v1.8.0 checkout}
-        target: /upstream
+        source: ./serve.py
+        target: /opt/lab/serve.py
         read_only: true
-    working_dir: /upstream/examples/backends/vllm
-    entrypoint: ["bash", "launch/agg_router.sh"]
+      - hf:/tmp/hf
+    entrypoint: ["python3", "-u", "/opt/lab/serve.py"]
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ["0", "1"]
+              count: ${WORKERS:-2}
               capabilities: [gpu]
     stop_grace_period: 60s
+volumes:
+  hf:
