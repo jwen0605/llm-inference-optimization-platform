@@ -1,6 +1,7 @@
 """Compare two fleets at equivalent throughput and latency. All costs are USD."""
 import argparse
 import math
+import sys
 
 
 def calculate(before, after, gpu, cache, network, ops, setup):
@@ -25,6 +26,13 @@ def calculate(before, after, gpu, cache, network, ops, setup):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--sensitivity"]:
+        print("Illustrative | Gain per GPU | GPUs needed | Monthly savings (USD)")
+        for gain in (0, 10, 20, 30):
+            count = math.ceil(10000 / (100 + gain))
+            savings = calculate(100, count, 2000, 12000, 3000, 0, 0)["Savings / month"]
+            print(f"{gain:>3}% | {count:>3} | {savings:,.0f}")
+        sys.exit()
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("before", "after"):
         parser.add_argument("--" + key, type=int, required=True, help="GPU count")

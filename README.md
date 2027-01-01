@@ -74,39 +74,29 @@ LMCache runs on both hosts in B and C. Only the shared storage changes. Local RA
 
 ## Cost and break-even
 
-**Illustrative scenario only.** Assume load tests show six GPUs with shared caching can serve the same traffic at the same P95 latency as eight GPUs without sharing. The single-GPU speedup above cannot establish that capacity.
+**Illustrative scenario** · 100 GPUs at $2,000 each per month, plus $15,000 per month for shared caching and networking if enabled. Assume the same traffic and P95 latency target.
 
-| Monthly USD | Eight GPUs | Six GPUs with sharing |
-|---|---:|---:|
-| GPU capacity at $1,000 per GPU | $8,000 | $6,000 |
-| Shared cache | $0 | $800 |
-| Additional network | $0 | $200 |
-| Total | $8,000 | $7,000 |
+| Throughput gain per GPU | GPUs needed | Net savings per month |
+|---:|---:|---:|
+| 0% | 100 | −$15,000 |
+| 10% | 91 | $3,000 |
+| 20% | 84 | $17,000 |
+| 30% | 77 | $31,000 |
 
-At these hypothetical rates the savings are **$1,000 per month** or **$12,000 per year**. Storage breaks even at $1,800 per month after network charges. If seven GPUs are needed, the same cache and network costs consume all savings.
-
-Run `make cost` to reproduce the example. Supply real monthly prices and a one-time setup cost with Python 3.
-
-```bash
-python3 cost_calculator.py --before 8 --after 6 --gpu 1000 --cache 800 --network 200 --ops 300 --setup 2800
-```
-
-Year-one ROI divides first-year net savings by setup plus twelve months of additional cache, network and operations costs. Payback divides setup by monthly savings. A negative cache budget means even free storage cannot cover the other recurring costs.
+**Savings start at 92 GPUs or fewer.** Run `make cost` to reproduce the estimates. Validate throughput under load before resizing.
 
 ## Trade-offs
 
-| Decision | Benefit | Cost or risk |
+**Should workers share a KV cache?** Keep local caching in both designs. Add a shared tier only when workers frequently need prefixes cached on other hosts.
+
+| Decision factor | Local cache only | Local + distributed cache |
 |---|---|---|
-| Stay GPU-local | Fast hits with no network dependency | Another replica may repeat the entire prefill |
-| Route to a warm GPU with Dynamo | Reuse existing blocks without transferring them | A long queue can erase the gain |
-| Offload to CPU RAM | Retain more blocks on the host | PCIe copies add latency |
-| Spill to local NVMe | Lower cost per GB | Slower reads and no cross-host reuse by itself |
-| Share a filesystem | Control placement, capacity and portability | Your team owns performance, cleanup and recovery |
-| Use a managed cache | Delegate backend maintenance and availability tasks | Service charges, network dependency and provider-specific integration |
+| New worker receives a familiar document | Recomputes the missing prefix | Can fetch matching blocks from another host |
+| Time to first token | Pays for prefill on a local miss | Saves time if lookup, transfer and restore beat prefill |
+| Cost | May spend more GPU time on repeated work | Adds storage and network charges, even if reuse is low |
+| Reliability | No remote cache dependency | Needs timeouts and a fallback to local computation |
 
-**When does sharing pay off?** If a cold worker needs 200 ms to recompute a prefix, a 70 ms fetch and restore could save 130 ms. At 250 ms, recomputing wins. These are illustrative timings. Include queue time, misses and storage charges in the final decision.
-
-Start with the GPU baseline. Add sharing only if remote reads improve P95 time to first token at the required throughput. Choose between self-managed and managed storage by comparing total cost per million output tokens, including operator time. If neither meets the target, keep the baseline or test routing alone.
+**Keep it local** for mostly unique prompts or when Dynamo already routes requests to warm workers. **Test sharing** for repeated long documents across hosts. Adopt it if P95 TTFT improves within budget or cost per request falls while latency stays on target.
 
 ## Distributed cache options
 
