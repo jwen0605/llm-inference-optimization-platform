@@ -4,7 +4,7 @@
 
 This project tests three ways to reduce repeated work in long-context inference. Reuse attention state during generation, route requests to a warm GPU with NVIDIA Dynamo, or share KV blocks across hosts with LMCache.
 
-[Measured results](#benchmark-results) · [Cost calculator](#cost-and-break-even) · [Quick start](#installation-and-quick-start) · [Experiments](#reproduce-the-experiments)
+[Python guide](docs/python-guide.md) · [Measured results](#benchmark-results) · [Cost calculator](#cost-and-break-even) · [Quick start](#installation-and-quick-start) · [Experiments](#reproduce-the-experiments)
 
 **Run this lab on cloud GPU instances.** Use your laptop for file transfer and SSH. In this guide, *local cache* means memory on a cloud GPU worker.
 
@@ -216,6 +216,17 @@ Run the baseline plus either or both alternatives. For each row repeat the host 
 Both comparisons show P95 TTFT, time per output token (TPOT), output tokens/s and requests/s. Positive changes indicate improvement. Routing divides requests/s between two active GPUs. Storage measures one active reader with the other host idle. Compare within each experiment only. An unknown L2 result cannot establish reuse.
 
 Choose a synthetic profile with `export PROFILE=hr`, `tech`, `chat` or `mixed` before benchmarking. Use the same profile on both hosts and a separate RESULTS directory for each run set. Chat uses a transcript in one prompt. These workloads test prefix locality, not answer quality.
+
+## Python files worth reading first
+
+| Question | Start here | Look for |
+|---|---|---|
+| How does Dynamo start? | [**serve.py**](deploy/dynamo/serve.py) | Frontend and worker processes |
+| How long did users wait? | [**bench.py**](lab/bench.py) | First-token latency and requests/s |
+| Did the reader use shared storage? | [**evidence.py**](lab/evidence.py) | L2 counter changes and token coverage |
+| Which configuration performed better? | [**compare.py**](lab/compare.py) | Latency and throughput changes against the baseline |
+
+[**Explore all eight Python files with diagrams and worked results**](docs/python-guide.md) · Includes the T4 timing chart, a cache-coverage calculation and a comparison where faster first tokens come with slower generation.
 
 ## Cloud cleanup
 
